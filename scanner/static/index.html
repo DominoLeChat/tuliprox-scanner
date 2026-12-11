@@ -75,6 +75,7 @@
   <section class="carte" id="etat">Chargement…</section>
   <nav>
     <a data-onglet="chaines" class="actif">Chaînes</a>
+    <a data-onglet="serveurs">Serveurs</a>
     <a data-onglet="reglages">Réglages</a>
     <a data-onglet="journal">Journal</a>
   </nav>
@@ -100,6 +101,18 @@
       <div class="message" id="msg-reglages"></div>
     </div>
     <div class="carte doux petit-texte" id="connexion"></div>
+  </section>
+
+  <section id="onglet-serveurs" hidden>
+    <div class="carte">
+      <p>Compare les URL de chaque compte : connexion, temps de réponse, puis quelques chaînes au hasard sur chacune.
+      La meilleure URL remplace l'actuelle dans Tuliprox si elle est nettement meilleure, puis une analyse complète
+      est lancée. Les comptes et URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a>.</p>
+      <div id="serveurs-prerequis" class="petit-texte"></div>
+      <div class="boutons"><button class="principal" onclick="action('serveurs')">Comparer les serveurs maintenant</button></div>
+      <div class="message doux" id="msg-serveurs"></div>
+    </div>
+    <div id="serveurs-bilan"></div>
   </section>
 
   <section id="onglet-journal" hidden>
@@ -217,6 +230,7 @@ async function reinitialiser() {
 async function action(nom, cle) {
   const r = await api("/api/action", {action: nom, cle});
   const m = $("#msg-action"); if (m) m.textContent = r.message || r.erreur || "";
+  if (nom === "serveurs") $("#msg-serveurs").textContent = r.message || r.erreur || "";
   setTimeout(rafraichirEtat, 500);
 }
 
@@ -286,6 +300,8 @@ async function chargerReglages() {
     let champ;
     if (d.type === "bool") champ = `<input type="checkbox" name="${d.nom}" ${v ? "checked" : ""}>`;
     else if (d.type === "heure") champ = `<input type="time" name="${d.nom}" value="${esc(v)}">`;
+    else if (d.type === "lignes") champ = `<textarea name="${d.nom}" rows="5" spellcheck="false" style="width:100%;font:12px ui-monospace,Menlo,Consolas,monospace"
+      placeholder="utilisateur motdepasse http://url-principale http://url-secours-1 http://url-secours-2">${esc(v)}</textarea>`;
     else if (d.type === "texte") champ = `<input type="text" name="${d.nom}" value="${esc(v)}" style="width:100%">`;
     else champ = `<input type="number" name="${d.nom}" value="${v}" min="${d.min}" max="${d.max}" step="${d.type === "float" ? "0.05" : "1"}">
       <span class="doux petit-texte">défaut ${d.defaut}</span>`;
@@ -295,11 +311,46 @@ async function chargerReglages() {
 }
 $("#enregistrer").onclick = async () => {
   const valeurs = {};
-  document.querySelectorAll("#form-reglages input").forEach((i) => valeurs[i.name] = i.type === "checkbox" ? i.checked : i.value);
+  document.querySelectorAll("#form-reglages input, #form-reglages textarea").forEach((i) => valeurs[i.name] = i.type === "checkbox" ? i.checked : i.value);
   const r = await api("/api/reglages", valeurs);
   $("#msg-reglages").innerHTML = r.ok ? '<span class="pastille p-ok">Enregistré</span>' : `<span class="pastille p-ko">${esc(r.erreurs.join(" · "))}</span>`;
   if (r.ok) chargerChaines();
 };
+
+async function chargerServeurs() {
+  const r = await api("/api/serveurs");
+  const pre = [];
+  pre.push(r.source_modifiable ? '<span class="pastille p-ok">source.yml modifiable</span>'
+    : '<span class="pastille p-moyen">source.yml en lecture seule : retirez « :ro » du volume pour le changement automatique</span>');
+  pre.push(r.docker ? `<span class="pastille p-ok">redémarrage de « ${esc(r.conteneur)} » possible</span>`
+    : '<span class="pastille p-moyen">socket Docker non monté : Tuliprox sera à redémarrer à la main</span>');
+  if (!r.comptes.length) pre.push('<span class="pastille p-ko">aucun compte dans Réglages › Serveurs</span>');
+  $("#serveurs-prerequis").innerHTML = pre.join(" ") + (r.comptes.length ? "<br>" + r.comptes.map((c) =>
+    `<b>${esc(c.nom || c.utilisateur)}</b> : ${c.urls.map((u) => esc(u) + (u === c.actuelle ? " (actuelle)" : "")).join(" · ")}`).join("<br>") : "");
+  const b = r.bilan;
+  if (!b) { $("#serveurs-bilan").innerHTML = '<div class="carte doux">Pas encore de comparaison.</div>'; return; }
+  let html = `<div class="carte"><div class="doux petit-texte">Comparaison du ${new Date(b.ts * 1000).toLocaleString("fr-FR")}
+    ${b.automatique ? "(automatique)" : ""} · chaînes testées : ${b.chaines.map(esc).join(", ")}</div>`;
+  if (b.application) html += `<div style="margin:8px 0"><span class="pastille ${b.application.ok ? "p-ok" : "p-moyen"}">${esc(b.application.message)}</span></div>`;
+  for (const c of b.comptes) {
+    html += `<h2>${esc(c.nom || c.utilisateur)} <span class="doux petit-texte">${esc(c.utilisateur)}</span></h2>
+      <div><b>${esc(c.decision || "")}</b></div>
+      <table><thead><tr><th>URL</th><th>Connexion</th><th>Temps de réponse</th><th>Note</th><th>Vitesse</th><th>Démarrage</th><th>Détail</th></tr></thead><tbody>`;
+    for (const l of c.urls) {
+      const cx = l.connexion || {};
+      const exp = cx.expiration ? " · expire le " + new Date(cx.expiration * 1000).toLocaleDateString("fr-FR") : "";
+      html += `<tr><td>${esc(l.url)}${l.url === c.actuelle ? ' <span class="pastille">actuelle</span>' : ""}${l.url === c.meilleure ? ' <span class="pastille p-ok">meilleure</span>' : ""}</td>
+        <td>${cx.ok ? `<span class="pastille p-ok">OK</span> <span class="doux petit-texte">${esc(cx.statut || "")}${exp}</span>` : `<span class="pastille p-ko">${esc(cx.erreur || "?")}</span>`}</td>
+        <td>${l.latence_ms != null ? l.latence_ms + " ms" : "—"}</td>
+        <td>${l.note != null ? Math.round(l.note * 100) + " / 100" : "—"}</td>
+        <td>${l.vitesse != null ? l.vitesse + "x" : "—"}</td>
+        <td>${l.demarrage != null ? l.demarrage + " s" : "—"}</td>
+        <td class="petit-texte doux">${(l.tests || []).map((t) => `${esc(t.chaine)} : ${esc(t.verdict)}`).join("<br>")}</td></tr>`;
+    }
+    html += "</tbody></table>";
+  }
+  $("#serveurs-bilan").innerHTML = html + "</div>";
+}
 
 async function chargerJournal() {
   const j = await api("/api/journal");
@@ -310,11 +361,13 @@ async function chargerJournal() {
 
 document.querySelectorAll("nav a").forEach((a) => a.onclick = () => {
   document.querySelectorAll("nav a").forEach((x) => x.classList.toggle("actif", x === a));
-  for (const o of ["chaines", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
+  for (const o of ["chaines", "serveurs", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
   if (a.dataset.onglet === "reglages") chargerReglages();
+  if (a.dataset.onglet === "serveurs") chargerServeurs();
   if (a.dataset.onglet === "journal") chargerJournal();
 });
 $("#recherche").oninput = afficherChaines;
+$("#vers-reglages").onclick = (ev) => { ev.preventDefault(); document.querySelector('nav a[data-onglet="reglages"]').click(); };
 $("#problemes").onchange = afficherChaines;
 
 rafraichirEtat(); chargerChaines();

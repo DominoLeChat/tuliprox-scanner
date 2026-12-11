@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MEDIAS = sys.argv[1]
 PORT = int(sys.argv[2])
+FACTEUR = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0   # < 1 : serveur plus lent pour toutes les sources
 RAFALE_S = 6          # secondes de vidéo envoyées d'un coup au démarrage, comme les vrais fournisseurs
 DUREE_FICHIER_S = 90.0
 
@@ -34,6 +35,14 @@ class G(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/player_api.php"):
+            corps = b'{"user_info": {"auth": 1, "status": "Active", "exp_date": "1830000000", "max_connections": "1", "active_cons": "0"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(corps)))
+            self.end_headers()
+            self.wfile.write(corps)
+            return
         parties = self.path.strip("/").split("/")
         if len(parties) != 4 or parties[0] != "live":
             self.send_error(404)
@@ -49,7 +58,8 @@ class G(BaseHTTPRequestHandler):
             if CONNEXIONS[compte] > 1:
                 print(f"!! {compte} : {CONNEXIONS[compte]} connexions simultanées", flush=True)
         try:
-            self._servir(sid, *comp)
+            fichier, vitesse, panne = comp
+            self._servir(sid, fichier, vitesse * FACTEUR, panne)
         finally:
             with VERROU:
                 CONNEXIONS[compte] -= 1

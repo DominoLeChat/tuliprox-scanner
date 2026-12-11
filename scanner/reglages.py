@@ -60,6 +60,17 @@ DEFINITIONS = [
      "Sinon, l'ordre est seulement proposé ; bouton « Appliquer » pour l'envoyer."),
     ("chaines_prioritaires", "", None, None, "Chaînes testées en premier",
      "Noms séparés par des virgules, ex. : TF1, France 2, Gulli."),
+    ("Serveurs", None, None, None, None, None),
+    ("serveurs", "", None, None, "Comptes et URL à comparer",
+     "Un compte par ligne : utilisateur, mot de passe, puis toutes ses URL (principale et secours). "
+     "L'URL actuelle dans Tuliprox est ajoutée d'office."),
+    ("serveurs_chaines", 5, 2, 20, "Chaînes testées au hasard sur chaque URL", None),
+    ("serveurs_ecart", 10, 0, 50, "Gain minimum pour changer d'URL (points)",
+     "Note moyenne sur 100. Évite de changer pour une différence due au hasard."),
+    ("serveurs_appliquer", True, None, None, "Changer l'URL dans Tuliprox automatiquement",
+     "Modifie source.yml (monté sans « :ro ») puis redémarre Tuliprox (socket Docker), jamais pendant un visionnage."),
+    ("serveurs_auto_jours", 7, 0, 60, "Refaire la comparaison tous les N jours (0 = à la main)",
+     "Juste avant l'analyse de nuit."),
 ]
 
 DEFAUTS = {nom: defaut for nom, defaut, *_ in DEFINITIONS if defaut is not None}
@@ -137,7 +148,8 @@ def definitions_pour_ui():
             section = nom
             continue
         type_ = "bool" if isinstance(defaut, bool) else "int" if isinstance(defaut, int) else \
-            "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin") else "texte"
+            "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin") else \
+            "lignes" if nom == "serveurs" else "texte"
         sortie.append({"nom": nom, "section": section, "type": type_, "defaut": defaut, "min": mini, "max": maxi,
                        "libelle": libelle, "aide": aide})
     return sortie

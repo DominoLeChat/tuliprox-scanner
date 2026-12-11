@@ -47,7 +47,8 @@ services:
       # - MOT_DE_PASSE_UI=...                   # protège l'interface du scanner (facultatif)
     volumes:
       - /DATA/AppData/tuliprox-scanner:/data
-      - /DATA/AppData/tuliprox/config/source.yml:/tuliprox/source.yml:ro
+      - /DATA/AppData/tuliprox/config/source.yml:/tuliprox/source.yml   # en écriture : changement d'URL
+      - /var/run/docker.sock:/var/run/docker.sock                       # redémarrage de Tuliprox (facultatif)
     networks:
       - tuliprox
 
@@ -57,8 +58,9 @@ networks:
     name: tuliprox_default
 ```
 
-Le scanner lit les comptes du fournisseur (entrées et alias, `${env:…}` compris) dans le `source.yml` de Tuliprox,
-monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JSON :
+Le scanner lit les comptes du fournisseur (entrées et alias, `${env:…}` compris) dans le `source.yml` de Tuliprox.
+Il ne l'écrit que pour changer l'URL d'un compte (onglet Serveurs). Sans ce besoin, montez-le en `:ro` et retirez le
+socket Docker. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JSON :
 `[{"entree":"motherboard","nom":"motherboard","url":"http://…","utilisateur":"…","mot_de_passe":"…","priorite":0}]`).
 
 ### À régler dans Tuliprox
@@ -70,6 +72,26 @@ monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JS
   manuels à sélecteurs, exclusions, noms. Le contenu d'origine est sauvegardé une fois dans
   `/data/sauvegarde-ordre-avant-scanner.json`.
 
+### Comparaison des serveurs
+
+Un fournisseur donne souvent plusieurs URL pour un même compte, et elles ne se valent pas. Dans
+**Réglages › Serveurs**, une ligne par compte : identifiant, mot de passe, puis ses URL (le texte envoyé par le
+revendeur peut être collé tel quel). L'URL actuelle de Tuliprox est ajoutée d'office.
+
+La comparaison :
+1. teste la connexion de chaque URL (API `player_api.php`) et écarte celles qui ne répondent pas ;
+2. mesure le temps de réponse des autres (médiane de 5 appels) ;
+3. regarde quelques chaînes tirées au hasard (leur 1re source) sur chaque URL ;
+4. garde la meilleure (note, puis vitesse, puis temps de réponse). Elle remplace l'actuelle si celle-ci ne marche
+   plus ou si l'écart dépasse le réglage (10 points par défaut) ;
+5. modifie l'URL dans `source.yml` (copie dans `/data/sauvegardes`), attend que personne ne regarde, redémarre
+   Tuliprox, oublie l'historique des tests (mesuré sur l'ancienne URL) et lance une analyse complète.
+
+Elle se lance à la main (onglet Serveurs) et d'elle-même avant l'analyse de nuit tous les 7 jours (réglable).
+Le redémarrage passe par le socket Docker : quiconque y accède contrôle tout Docker sur la machine, donc gardez
+l'interface sur le réseau local ou protégez-la avec `MOT_DE_PASSE_UI`. Sans socket, le fichier est modifié et le
+scanner demande de redémarrer Tuliprox à la main.
+
 ## Interface
 
 `http://<serveur>:8097`
@@ -77,6 +99,7 @@ monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JS
 - **Chaînes** : la sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
+- **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
 - **Réglages** : horaires, durées de mesure, seuils (vitesse minimale, son minimum, seuil de fiabilité, mémoire),
   secours du même codec, chaînes à tester en premier, application automatique ou non.
 - **Journal** : les derniers évènements.
@@ -92,6 +115,8 @@ monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JS
 | `SOURCE_YML` | `/tuliprox/source.yml` | Fichier des entrées de Tuliprox |
 | `COMPTES_FOURNISSEUR` | | Comptes en JSON, à la place du source.yml |
 | `MOT_DE_PASSE_UI` | | Mot de passe de l'interface (n'importe quel identifiant) |
+| `TULIPROX_CONTENEUR` | `tuliprox` | Nom du conteneur à redémarrer |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Socket Docker |
 | `PORT` | `8080` | Port de l'interface dans le conteneur |
 
 ## Développement

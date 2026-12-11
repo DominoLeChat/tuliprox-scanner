@@ -5,11 +5,13 @@ import datetime as dt
 import json
 import logging
 import os
+import random
 import threading
 import time
 
-from . import classement
-from .mesure import mesurer, note_lente, noter
+from . import classement, serveurs
+from .fournisseur import Compte, lire_comptes
+from .mesure import Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
 from .tuliprox import ErreurTuliprox
 
@@ -373,6 +375,187 @@ class Moteur:
                  travail.fait, changements)
         return termine
 
+    # == comparaison des serveurs (URL) de chaque compte ========================================================
+    def _comptes_a_comparer(self):
+        """Comptes de la liste des réglages, complétés par leur URL actuelle dans Tuliprox."""
+        connus = {c.utilisateur: c for liste in self.comptes.values() for c in liste}
+        sortie = []
+        for c in serveurs.lire_liste(self.reglages.serveurs):
+            tp = connus.get(c["utilisateur"])
+            urls = list(c["urls"])
+            actuelle = serveurs.normaliser(tp.url) if tp else None
+            if actuelle and actuelle not in urls:
+                urls.insert(0, actuelle)
+            sortie.append(dict(c, urls=urls, actuelle=actuelle, nom=tp.nom if tp else None,
+                               entree=tp.entree if tp else None))
+        return sortie
+
+    def _comparer_serveurs(self, automatique=False):
+        r = self.reglages
+        comptes = self._comptes_a_comparer()
+        if not comptes:
+            log.warning("Comparaison des serveurs : aucune URL dans les réglages (section Serveurs)")
+            return None
+        groupes = [g for g in self.groupes if g["membres"]]
+        ordre = self.classement()
+        echantillon = random.sample(groupes, min(r.serveurs_chaines, len(groupes)))
+        sources = []
+        for g in echantillon:
+            premiere = (ordre.get(g["cle"]) or [None])[0]
+            if premiere:
+                sources.append({"chaine": g["nom"], "titre": premiere["titre"], "provider_id": premiere["provider_id"]})
+        total = sum(len(c["urls"]) for c in comptes) * (1 + len(sources))
+        travail = Travail("serveurs", "Comparaison des serveurs", total)
+        with self._verrou:
+            self.travail = travail
+        log.info("Comparaison des serveurs : %d compte(s), %d URL, %d chaîne(s) au hasard", len(comptes),
+                 sum(len(c["urls"]) for c in comptes), len(sources))
+        resultats = []
+
+        def comparer(c):
+            res = {"utilisateur": c["utilisateur"], "nom": c["nom"], "entree": c["entree"], "actuelle": c["actuelle"],
+                   "urls": []}
+            resultats.append(res)
+            # 1. l'URL répond-elle et accepte-t-elle le compte ?  2. « ping » des URL qui marchent
+            for url in c["urls"]:
+                if travail.stop.is_set():
+                    return
+                info = serveurs.connexion(url, c["utilisateur"], c["mot_de_passe"])
+                ligne = {"url": url, "connexion": info, "tests": []}
+                if info.get("ok"):
+                    ligne["latence_ms"] = serveurs.latence(url, c["utilisateur"], c["mot_de_passe"])
+                    log.info("%s sur %s : connexion OK, %s ms", c["utilisateur"], url, ligne["latence_ms"])
+                else:
+                    log.warning("%s sur %s : %s", c["utilisateur"], url, info.get("erreur"))
+                    travail.fait += len(sources)
+                res["urls"].append(ligne)
+                travail.fait += 1
+            # 3. quelques chaînes au hasard sur chaque URL qui marche, à tour de rôle
+            for src in sources:
+                for ligne in res["urls"]:
+                    if not ligne["connexion"].get("ok"):
+                        continue
+                    note = None
+                    while note is None:
+                        if not self._attendre_libre(travail):
+                            return
+                        compte = Compte(c["entree"] or "-", c["utilisateur"], ligne["url"], c["utilisateur"],
+                                        c["mot_de_passe"], 0)
+                        travail.en_cours[c["utilisateur"]] = {"compte": c["utilisateur"],
+                                                              "source": f"{src['titre']} @ {ligne['url']}",
+                                                              "depuis": time.time()}
+                        try:
+                            m = mesurer(compte.url_flux(src["provider_id"]), observation_s=r.controle_s,
+                                        rafale_max_s=30, demarrage_max_s=r.demarrage_max_s,
+                                        sans_donnees_s=r.sans_donnees_s, arreter=_Coupure(self, travail))
+                            note, verdict = noter(m, r.vitesse_min)
+                        except Exception as e:      # une URL bizarre ne doit pas arrêter la comparaison
+                            log.exception("Erreur pendant le test de %s", ligne["url"])
+                            m, note, verdict = Mesure(), 0.0, f"erreur : {e}"
+                        finally:
+                            travail.en_cours.pop(c["utilisateur"], None)
+                        time.sleep(PAUSE_ENTRE_TESTS_S)
+                    ligne["tests"].append({"chaine": src["chaine"], "note": note, "verdict": verdict,
+                                           "vitesse": m.vitesse_moy, "demarrage": m.demarrage_s})
+                    log.info("serveur %s · %s : %s", ligne["url"], src["chaine"], verdict)
+                    travail.fait += 1
+
+        fils = [threading.Thread(target=comparer, args=(c,), daemon=True) for c in comptes]
+        for f in fils:
+            f.start()
+        for f in fils:
+            f.join()
+        arrete = travail.stop.is_set()
+        with self._verrou:
+            self.travail = None
+        if arrete:
+            log.info("Comparaison des serveurs arrêtée")
+            return None
+
+        # 4. bilan et choix
+        changements = {}
+        for res in resultats:
+            for ligne in res["urls"]:
+                notes = [t["note"] for t in ligne["tests"]]
+                vit = [t["vitesse"] for t in ligne["tests"] if t["vitesse"]]
+                dem = [t["demarrage"] for t in ligne["tests"] if t["demarrage"]]
+                ligne["note"] = round(sum(notes) / len(notes), 3) if notes else None
+                ligne["vitesse"] = round(sum(vit) / len(vit), 2) if vit else None
+                ligne["demarrage"] = round(sum(dem) / len(dem), 1) if dem else None
+            valides = [l for l in res["urls"] if l["connexion"].get("ok") and l["note"] is not None]
+            valides.sort(key=lambda l: (-l["note"], -(l["vitesse"] or 0), l["latence_ms"] or 9999))
+            meilleure = valides[0] if valides else None
+            res["meilleure"] = meilleure["url"] if meilleure else None
+            actuelle = next((l for l in res["urls"] if l["url"] == res["actuelle"]), None)
+            if not res["actuelle"]:
+                res["decision"] = "compte non utilisé par Tuliprox"
+            elif not meilleure:
+                res["decision"] = "aucune URL n'a fonctionné : rien n'est changé"
+            elif meilleure["url"] == res["actuelle"]:
+                res["decision"] = "l'URL actuelle est la meilleure"
+            else:
+                gain = meilleure["note"] - ((actuelle or {}).get("note") or 0)
+                panne = not (actuelle and actuelle["connexion"].get("ok"))
+                if panne or gain * 100 >= r.serveurs_ecart:
+                    res["decision"] = (f"changer pour {meilleure['url']} (" +
+                                       ("l'actuelle ne répond pas" if panne else f"+{round(gain * 100)} points") + ")")
+                    changements[res["utilisateur"]] = meilleure["url"]
+                else:
+                    res["decision"] = f"{meilleure['url']} un peu meilleure (+{round(gain * 100)} pts), pas assez pour changer"
+            log.info("Serveurs de %s : %s", res["nom"] or res["utilisateur"], res["decision"])
+        bilan = {"ts": time.time(), "automatique": automatique, "comptes": resultats, "chaines": [s["chaine"] for s in sources],
+                 "application": None}
+        if changements:
+            bilan["application"] = self._appliquer_serveurs(changements, auto=r.serveurs_appliquer)
+        self.base.ecrire("serveurs", bilan)
+        self.base.ecrire("derniere_comparaison", time.time())
+        return bilan
+
+    def _appliquer_serveurs(self, changements, auto):
+        if not auto:
+            return {"ok": False, "message": "changement proposé, non appliqué (application automatique désactivée)"}
+        try:
+            copie = serveurs.modifier_source_yml(self.cx.source_yml, changements)
+        except (OSError, ValueError) as e:
+            msg = f"source.yml non modifié : {e}"
+            if isinstance(e, OSError) and e.errno in (30, 13):
+                msg += " (le fichier est monté en lecture seule : retirez « :ro » du volume)"
+            log.error("%s", msg)
+            return {"ok": False, "message": msg}
+        log.warning("source.yml modifié (%s), sauvegarde : %s", ", ".join(f"{u} → {url}" for u, url in changements.items()),
+                    copie)
+        travail = Travail("serveurs", "Redémarrage de Tuliprox", 1)
+        with self._verrou:
+            self.travail = travail
+        try:
+            self._attendre_libre(travail)          # jamais pendant un visionnage
+            ok, msg = serveurs.redemarrer_tuliprox()
+        finally:
+            with self._verrou:
+                self.travail = None
+        if not ok:
+            msg = f"source.yml modifié, mais {msg} : redémarrez Tuliprox vous-même"
+            log.warning("%s", msg)
+            self._recharger_comptes()
+            return {"ok": False, "message": msg, "sauvegarde": copie, "changements": changements}
+        log.info("%s ; attente du retour de Tuliprox…", msg)
+        time.sleep(15)
+        for _ in range(60):                         # jusqu'à 5 min : mise à jour des listes au démarrage
+            if self.charger_groupes():
+                break
+            time.sleep(5)
+        self._recharger_comptes()
+        self.base.vider()                          # les scores mesurés sur l'ancien serveur ne valent plus
+        self.invalider()
+        return {"ok": True, "message": f"source.yml mis à jour et Tuliprox redémarré ; historique remis à zéro",
+                "sauvegarde": copie, "changements": changements}
+
+    def _recharger_comptes(self):
+        try:
+            self.comptes = lire_comptes(self.cx.source_yml, self.cx.comptes_json)
+        except (OSError, ValueError, KeyError) as e:
+            log.error("Relecture des comptes impossible : %s", e)
+
     # == pannes vues par Tuliprox ================================================================================
     def synchroniser_sante(self, force=False):
         if not self.reglages.incidents_reels and not force:
@@ -544,6 +727,8 @@ class Moteur:
             return self.appliquer()["message"]
         if genre == "actualiser":
             return "liste rechargée" if self.charger_groupes() else self.groupes_erreur
+        if genre == "serveurs" and not serveurs.lire_liste(self.reglages.serveurs):
+            return "ajoutez d'abord vos comptes et leurs URL dans Réglages › Serveurs"
         if genre == "chaine" and not any(g["cle"] == cle for g in self.groupes):
             return "chaîne inconnue"
         self.demandes.append((genre, cle))
@@ -580,6 +765,9 @@ class Moteur:
                     self.base.ecrire("dernier_complet", time.time())
             elif genre == "controle":
                 self._controle_rapide(self.groupes)
+            elif genre == "serveurs":
+                if self._comparer_serveurs() is not None:
+                    self.demandes.append(("complet", None))    # puis analyse complète avec les meilleures URL
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
             self.appliquer_si_besoin()
@@ -588,6 +776,9 @@ class Moteur:
         r = self.reglages
         dedans, id_nuit, fin_nuit = self._nuit()
         if r.analyse_nuit and dedans and self.base.lire("nuit_faite") != id_nuit:
+            if r.serveurs_auto_jours and serveurs.lire_liste(r.serveurs) and \
+                    time.time() - (self.base.lire("derniere_comparaison", 0) or 0) > r.serveurs_auto_jours * 86400:
+                self._comparer_serveurs(automatique=True)
             if self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit):
                 self.base.ecrire("dernier_complet", time.time())
                 self.base.ecrire("nuit_faite", id_nuit)

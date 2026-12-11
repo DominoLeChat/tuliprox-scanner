@@ -9,7 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import classement
+from . import classement, serveurs
 from .reglages import connexion_publique, definitions_pour_ui
 
 STATIQUE = os.path.join(os.path.dirname(__file__), "static")
@@ -81,6 +81,12 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                 self._json(chaines(moteur))
             elif url.path == "/api/reglages":
                 self._json({"valeurs": reglages.tout(), "definitions": definitions_pour_ui()})
+            elif url.path == "/api/serveurs":
+                self._json({"bilan": moteur.base.lire("serveurs"), "docker": serveurs.docker_disponible(),
+                            "conteneur": serveurs.TULIPROX_CONTENEUR,
+                            "source_modifiable": os.access(connexion.source_yml, os.W_OK),
+                            "comptes": [{k: c[k] for k in ("utilisateur", "urls", "actuelle", "nom")}
+                                        for c in moteur._comptes_a_comparer()]})
             elif url.path == "/api/journal":
                 self._json(list(journal.lignes))
             elif url.path == "/api/historique":
@@ -110,7 +116,7 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                     version.maintenant()
                     return self._json({"message": "vérification lancée"})
                 if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser", "recommencer",
-                                 "reinitialiser"):
+                                 "reinitialiser", "serveurs"):
                     return self._json({"erreur": "action inconnue"}, 400)
                 self._json({"message": moteur.demander(genre, corps.get("cle"))})
             else:
