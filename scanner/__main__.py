@@ -9,6 +9,7 @@ from .fournisseur import lire_comptes
 from .moteur import Moteur
 from .reglages import DONNEES, Connexion, Reglages
 from .tuliprox import Tuliprox
+from .version import COMMIT, VERSION, Version
 from .web import Journal, creer_serveur
 
 
@@ -19,6 +20,7 @@ def main():
     logging.getLogger().addHandler(journal)
     log = logging.getLogger("scanner")
 
+    log.info("tuliprox-scanner %s (%s)", VERSION, COMMIT)
     cx = Connexion()
     if not cx.tuliprox_utilisateur:
         log.warning("TULIPROX_UTILISATEUR n'est pas défini : l'API de Tuliprox refusera probablement l'accès")
@@ -37,7 +39,9 @@ def main():
 
     threading.Thread(target=moteur.surveiller, name="surveillance", daemon=True).start()
     threading.Thread(target=moteur.planifier, name="planificateur", daemon=True).start()
-    serveur = creer_serveur(moteur, cx, reglages, journal)
+    version = Version()
+    threading.Thread(target=version.boucle, name="version", daemon=True).start()
+    serveur = creer_serveur(moteur, cx, reglages, journal, version)
     log.info("Interface sur le port %d", cx.port)
     serveur.serve_forever()
 

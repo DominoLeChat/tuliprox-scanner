@@ -201,24 +201,23 @@ class Moteur:
 
     # == travaux =================================================================================================
     def _membres_ordonnes(self, groupes, nuit):
+        """Chaînes prioritaires d'abord, puis dans l'ordre de la liste (001, 002…), sources dans l'ordre actuel."""
         prio = self.reglages.chaines_prioritaires_liste()
-        _infos, derniers = self.base.dernieres_infos()
         maintenant = time.time()
         vus, taches = set(), []
-        for g in groupes:
+        for i, g in enumerate(groupes):
             favori = any(p in g["nom"].lower() for p in prio)
-            for mb in g["membres"]:
+            for j, mb in enumerate(g["membres"]):
                 cle = (mb["entree"], mb["stream_id"])
                 if cle in vus:
                     continue
                 vus.add(cle)
-                d = derniers.get(cle)
                 dernier_complet = self._dernier_test_complet(cle)
                 if nuit and dernier_complet and maintenant - dernier_complet < DELAI_MIN_ENTRE_NUITS_H * 3600:
                     continue
-                taches.append((0 if favori else 1, dernier_complet or 0, d["ts"] if d else 0, g["nom"], mb))
-        taches.sort(key=lambda t: t[:4])
-        return [t[4] for t in taches]
+                taches.append((0 if favori else 1, i, j, mb))
+        taches.sort(key=lambda t: t[:3])
+        return [t[3] for t in taches]
 
     def _dernier_test_complet(self, cle):
         if not hasattr(self, "_derniers_complets") or self._derniers_complets[0] < time.time() - 60:
@@ -494,6 +493,17 @@ class Moteur:
                 t.stop.set()
                 log.info("Arrêt demandé")
             return "arrêt demandé" if t else "rien en cours"
+        if genre in ("recommencer", "reinitialiser"):
+            self.demandes.clear()
+            t = self.travail
+            if t:
+                t.stop.set()
+            if genre == "reinitialiser":
+                self.demandes.append(("reinitialiser", None))
+            self.demandes.append(("complet", None))
+            log.info("%s demandée", "Réinitialisation" if genre == "reinitialiser" else "Nouvelle analyse depuis le début")
+            return ("historique effacé, nouvelle analyse complète lancée" if genre == "reinitialiser"
+                    else "l'analyse repart depuis le début")
         if genre == "appliquer":
             return self.appliquer()["message"]
         if genre == "actualiser":
@@ -523,6 +533,12 @@ class Moteur:
 
         if self.demandes:
             genre, cle = self.demandes.popleft()
+            if genre == "reinitialiser":
+                self.base.vider()
+                self._derniers_complets = (0, {})
+                self.invalider()
+                log.warning("Historique des tests effacé : tous les scores repartent de zéro")
+                return
             if genre == "complet":
                 if self._analyse_complete("complet", self.groupes):
                     self.base.ecrire("dernier_complet", time.time())

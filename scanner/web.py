@@ -28,7 +28,7 @@ class Journal(logging.Handler):
             pass
 
 
-def creer_serveur(moteur, connexion, reglages, journal):
+def creer_serveur(moteur, connexion, reglages, journal, version):
     class Gestionnaire(BaseHTTPRequestHandler):
         server_version = "tuliprox-scanner"
 
@@ -75,7 +75,7 @@ def creer_serveur(moteur, connexion, reglages, journal):
                 self.end_headers()
                 self.wfile.write(corps)
             elif url.path == "/api/etat":
-                self._json(etat(moteur, connexion))
+                self._json(dict(etat(moteur, connexion), version=version.public()))
             elif url.path == "/api/chaines":
                 self._json(chaines(moteur))
             elif url.path == "/api/reglages":
@@ -105,7 +105,11 @@ def creer_serveur(moteur, connexion, reglages, journal):
                 self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
             elif url.path == "/api/action":
                 genre = corps.get("action")
-                if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser"):
+                if genre == "verifier_maj":
+                    version.maintenant()
+                    return self._json({"message": "vérification lancée"})
+                if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser", "recommencer",
+                                 "reinitialiser"):
                     return self._json({"erreur": "action inconnue"}, 400)
                 self._json({"message": moteur.demander(genre, corps.get("cle"))})
             else:

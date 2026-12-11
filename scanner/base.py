@@ -51,6 +51,13 @@ class Base:
         self._ex("DELETE FROM tests WHERE ts < ?", (limite,))
         self._ex("DELETE FROM incidents WHERE ts < ?", (limite,))
 
+    def vider(self):
+        """Efface l'historique des tests et des pannes (les réglages sont gardés)."""
+        self._ex("DELETE FROM tests")
+        self._ex("DELETE FROM incidents")
+        for cle in ("dernier_complet", "dernier_controle", "nuit_faite"):
+            self._ex("DELETE FROM etat WHERE cle=?", (cle,))
+
     def ajouter_test(self, entree, stream_id, compte, genre, note, poids, verdict, mesure):
         self._ex("INSERT INTO tests (ts, entree, stream_id, compte, genre, note, poids, verdict, mesure) "
                  "VALUES (?,?,?,?,?,?,?,?,?)",

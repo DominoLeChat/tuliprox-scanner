@@ -6,6 +6,11 @@ RUN apk add --no-cache ffmpeg tzdata ca-certificates \
 WORKDIR /app
 COPY scanner/ /app/scanner/
 
+ARG APP_COMMIT=""
+ARG APP_DATE=""
+ENV APP_COMMIT=$APP_COMMIT \
+    APP_DATE=$APP_DATE
+
 ENV PYTHONUNBUFFERED=1 \
     DONNEES=/data \
     PORT=8080 \

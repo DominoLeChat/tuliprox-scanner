@@ -14,7 +14,7 @@ chaud, sans redémarrage.
 | Chaque nuit (01:00–06:30 par défaut) | **Analyse complète** : chaque source est lue ~40 s chez le fournisseur, sur tous les comptes en parallèle. Ce qui n'est pas fini reprend la nuit suivante. |
 | En journée, toutes les 3 h | **Contrôle rapide** : la 1re source de chaque chaîne est lue 20 s, sur le compte de secours seulement. Si elle ne démarre pas, la suivante est essayée et passe devant. |
 | Au démarrage du conteneur | Analyse complète si la dernière date de plus de 24 h. |
-| À la demande | Boutons dans l'interface : analyse complète, contrôle rapide, une seule chaîne. |
+| À la demande | Boutons dans l'interface : analyse complète, contrôle rapide, une seule chaîne, recommencer l'analyse depuis le début, tout réinitialiser (efface l'historique des tests). |
 | Dès que quelqu'un regarde | Les tests s'arrêtent tout de suite (moins de 2 s) et reprennent 15 min après le dernier visionnage. |
 
 Pour chaque source il mesure :
@@ -80,6 +80,7 @@ monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JS
 - **Réglages** : horaires, durées de mesure, seuils (vitesse minimale, son minimum, seuil de fiabilité, mémoire),
   secours du même codec, chaînes à tester en premier, application automatique ou non.
 - **Journal** : les derniers évènements.
+- En haut, la version de l'image et si une mise à jour est disponible (vérifié toutes les 6 h auprès de GitHub).
 
 ## Variables d'environnement
 

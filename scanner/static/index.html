@@ -68,7 +68,7 @@
 </head>
 <body>
 <header>
-  <h1>Tuliprox Scanner</h1>
+  <h1>Tuliprox Scanner <span class="petit-texte doux" id="version" style="font-weight:normal"></span></h1>
   <p class="sous" id="sous">Classe les sources de chaque chaîne pour que la TV démarre du premier coup.</p>
 </header>
 <main>
@@ -186,11 +186,32 @@ async function rafraichirEtat() {
       <button onclick="action('controle')">Contrôle rapide</button>
       <button onclick="action('appliquer')">Appliquer l'ordre dans Tuliprox</button>
       <button onclick="action('actualiser')">Recharger la liste des chaînes</button>
+      ${t ? '<button onclick="action(\'recommencer\')">Recommencer depuis le début</button>' : ""}
       ${t ? '<button onclick="action(\'stop\')">Arrêter</button>' : ""}
+      <button onclick="reinitialiser()">Tout réinitialiser…</button>
     </div>
     <div class="message doux" id="msg-action"></div>`;
+  afficherVersion(e.version);
   $("#sous").textContent = `Cible ${tp.cible} · ${e.nb_sources} sources · comptes : ${e.comptes.map((c) => c.nom).join(", ") || "aucun (source.yml ?)"}`;
   $("#connexion").innerHTML = "Connexion : " + Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(" · ");
+}
+
+function afficherVersion(v) {
+  if (!v) return;
+  const lien = `https://github.com/${v.depot}/commits/main`;
+  let etat = "";
+  if (v.etat === "a_jour") etat = '<span class="pastille p-ok">à jour</span>';
+  else if (v.etat === "maj") etat = `<a class="pastille p-moyen" href="${esc(lien)}" target="_blank" rel="noopener"
+      title="${esc(v.derniere.message || "")}">mise à jour disponible (${esc(v.derniere.commit)})</a>`;
+  else if (v.commit === "dev") etat = '<span class="pastille">version de développement</span>';
+  else if (v.erreur) etat = `<span class="pastille" title="${esc(v.erreur)}">mise à jour : vérification impossible</span>`;
+  $("#version").innerHTML = `v${esc(v.version)} · ${esc(v.commit)} ${etat}
+    <a href="#" onclick="action('verifier_maj');return false" class="doux" title="Vérifier maintenant">↻</a>`;
+}
+
+async function reinitialiser() {
+  if (!confirm("Effacer tout l'historique des tests et des pannes, puis relancer une analyse complète depuis le début ?\n\nLes réglages sont gardés. L'ordre actuel reste dans Tuliprox jusqu'aux nouveaux résultats.")) return;
+  action("reinitialiser");
 }
 
 async function action(nom, cle) {

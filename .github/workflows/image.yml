@@ -39,8 +39,14 @@ jobs:
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
 
+      - id: date
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v6
         with:
+          build-args: |
+            APP_COMMIT=${{ github.sha }}
+            APP_DATE=${{ steps.date.outputs.date }}
           context: .
           platforms: linux/amd64
           push: true
