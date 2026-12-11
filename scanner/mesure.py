@@ -221,8 +221,9 @@ def mesurer(url, *, observation_s=40, rafale_max_s=30, demarrage_max_s=12, sans_
                     except (socket.timeout, TimeoutError):
                         etat["fin"] = "plus de données"
                         break
-                    except (OSError, ValueError):
-                        etat["fin"] = "fin du flux"
+                    except (OSError, ValueError, AttributeError):
+                        # AttributeError : la réponse vient d'être fermée par la fin de la mesure
+                        etat["fin"] = etat["fin"] or "fin du flux"
                         break
                     if not bloc:
                         etat["fin"] = "fin du flux"
