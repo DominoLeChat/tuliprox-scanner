@@ -41,7 +41,13 @@ class Travail:
         self.fait_depart = 0          # déjà fait au démarrage (reprise) : ne compte pas dans la vitesse
         self.estime_s = estime_s      # durée estimée d'un élément, tant qu'on n'a pas mesuré
         self.debut = time.time()
-        self.pause_s = 0.0            # temps passé à attendre que la TV se libère
+        # Horloge « active » : ne tourne pas quand tous les ouvriers attendent (TV regardée, pause de sécurité),
+        # sinon le temps restant gonflerait pendant les attentes.
+        self.ouvriers = 1
+        self._en_attente = 0
+        self._actif_s = 0.0
+        self._horloge_ts = self.debut
+        self._horloge = threading.Lock()
         self.en_cours = {}
         self.attente = None
         self.phase = None
@@ -50,21 +56,56 @@ class Travail:
         self.preemptible = False      # une réparation urgente peut interrompre ce travail
         self.stop = threading.Event()
 
+    def _avancer(self):
+        maintenant = time.time()
+        if self._en_attente < max(1, self.ouvriers):
+            self._actif_s += maintenant - self._horloge_ts
+        self._horloge_ts = maintenant
+
+    def attente_debut(self):
+        with self._horloge:
+            self._avancer()
+            self._en_attente += 1
+
+    def attente_fin(self):
+        with self._horloge:
+            self._avancer()
+            self._en_attente = max(0, self._en_attente - 1)
+
+    def ouvrier_fini(self):
+        with self._horloge:
+            self._avancer()
+            self.ouvriers = max(1, self.ouvriers - 1)
+
+    def en_pause(self):
+        return self._en_attente >= max(1, self.ouvriers)
+
+    def actif_s(self):
+        with self._horloge:
+            self._avancer()
+            return self._actif_s
+
     def reste_s(self):
         restants = self.total - self.fait
         if restants <= 0:
             return 0
         faits = self.fait - self.fait_depart
-        ecoule = time.time() - self.debut - self.pause_s
-        if faits >= 3 and ecoule > 60:
-            return restants * ecoule / faits
-        return restants * self.estime_s if self.estime_s else None
+        actif = self.actif_s()
+        estime = restants * self.estime_s if self.estime_s else None
+        if faits >= 2 and actif > 30:
+            mesure = restants * actif / faits
+            if estime is None or faits >= 6:
+                return mesure
+            poids = faits / 6                    # passage en douceur de l'estimation à la mesure
+            return poids * mesure + (1 - poids) * estime
+        return estime
 
     def public(self):
         reste = self.reste_s()
         return {"genre": self.genre, "libelle": self.libelle, "total": self.total, "fait": self.fait,
                 "debut": self.debut, "en_cours": list(self.en_cours.values()), "attente": self.attente,
-                "phase": self.phase, "reste_s": round(reste) if reste is not None else None, "live": self._direct()}
+                "phase": self.phase, "reste_s": round(reste) if reste is not None else None,
+                "en_pause": self.en_pause(), "live": self._direct()}
 
     def _direct(self):
         if not callable(self.live):
@@ -255,29 +296,35 @@ class Moteur:
 
     def _attendre_libre(self, travail, echeance=None):
         """Attend que personne ne regarde depuis `reprise_apres_min`. False si le travail doit s'arrêter."""
-        debut_attente = time.time()
-        while True:
-            if travail.stop.is_set():
-                return False
-            if echeance and time.time() >= echeance:
-                return False
-            delai_min = travail.reprise_min if travail.reprise_min is not None else self.reglages.reprise_apres_min
-            attente = delai_min * 60 - self.libre_depuis()
-            if travail.preemptible and self.urgences:
-                return True                     # l'ouvrier s'arrête pour laisser passer la réparation
-            if not self.occupe and attente <= 0:
-                travail.attente = None
-                travail.pause_s += max(0.0, time.time() - debut_attente - 1)
-                return True
-            if self.tuliprox_erreur:
-                travail.attente = "Tuliprox injoignable"
-            elif self.occupe and not self.spectateurs:
-                travail.attente = "Tuliprox utilise le fournisseur (probe_live activé ?)"
-            elif self.occupe:
-                travail.attente = "quelqu'un regarde la TV"
-            else:
-                travail.attente = f"reprise dans {int(attente // 60) + 1} min (visionnage récent)"
-            time.sleep(3)
+        attend = False
+        try:
+            while True:
+                if travail.stop.is_set():
+                    return False
+                if echeance and time.time() >= echeance:
+                    return False
+                delai_min = travail.reprise_min if travail.reprise_min is not None else self.reglages.reprise_apres_min
+                attente = delai_min * 60 - self.libre_depuis()
+                if travail.preemptible and self.urgences:
+                    return True                     # l'ouvrier s'arrête pour laisser passer la réparation
+                if not self.occupe and attente <= 0:
+                    travail.attente = None
+                    return True
+                if not attend:
+                    attend = True
+                    travail.attente_debut()         # l'horloge du temps restant s'arrête pendant l'attente
+                if self.tuliprox_erreur:
+                    travail.attente = "Tuliprox injoignable"
+                elif self.occupe and not self.spectateurs:
+                    travail.attente = "Tuliprox utilise le fournisseur (probe_live activé ?)"
+                elif self.occupe:
+                    travail.attente = "quelqu'un regarde la TV"
+                else:
+                    travail.attente = f"reprise dans {int(attente // 60) + 1} min (visionnage récent)"
+                time.sleep(3)
+        finally:
+            if attend:
+                travail.attente_fin()
 
     def _comptes_pour(self, entree, genre):
         comptes = self.comptes.get(entree) or []
@@ -407,8 +454,15 @@ class Moteur:
                         travail.fait += 1
                 time.sleep(PAUSE_ENTRE_TESTS_S)
 
-        fils = [threading.Thread(target=ouvrier, args=(c,), daemon=True)
+        def ouvrier_protege(compte):
+            try:
+                ouvrier(compte)
+            finally:
+                travail.ouvrier_fini()
+
+        fils = [threading.Thread(target=ouvrier_protege, args=(c,), daemon=True)
                 for e in par_entree for c in self._comptes_pour(e, "complet")]
+        travail.ouvriers = len(fils)
         for f in fils:
             f.start()
         dernier_envoi = time.time()
@@ -615,11 +669,13 @@ class Moteur:
             try:
                 comparer(c)
             finally:
+                travail.ouvrier_fini()
                 for res in resultats:
                     if res["utilisateur"] == c["utilisateur"]:
                         res["phase"] = "terminé"
 
         fils = [threading.Thread(target=comparer_protege, args=(c,), daemon=True) for c in comptes]
+        travail.ouvriers = len(fils)
         for f in fils:
             f.start()
         for f in fils:

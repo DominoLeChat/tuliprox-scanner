@@ -239,7 +239,7 @@ async function rafraichirEtat() {
     const cours = t.en_cours.map((c) => `${esc(c.source)} <span class="doux">(${esc(c.compte)})</span>`).join(" · ");
     travail = `<div style="margin-top:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
         <b>${esc(t.libelle)}</b><span class="n">${t.fait}/${t.total} · ${p} %</span>
-        ${t.reste_s != null && !t.attente ? `<span class="doux">reste environ ${duree(t.reste_s)} · fin vers ${finVers(t.reste_s)}</span>` : ""}
+        ${t.reste_s != null && !t.en_pause ? `<span class="doux">reste environ ${duree(t.reste_s)} · fin vers ${finVers(t.reste_s)}</span>` : ""}
         ${t.attente ? `<span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
         <button class="petit" onclick="action('stop')" style="margin-left:auto">Arrêter</button></div>
       <div class="barre"><div style="width:${p}%"></div></div>

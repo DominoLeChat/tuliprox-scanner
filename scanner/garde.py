@@ -63,6 +63,13 @@ class Garde:
                     return True
             if travail is not None and raison:
                 travail.attente = raison
+                if hasattr(travail, "attente_debut"):     # pause de sécurité : ne compte pas dans le temps restant
+                    travail.attente_debut()
+                    try:
+                        time.sleep(min(attente, 2.0))
+                    finally:
+                        travail.attente_fin()
+                    continue
             time.sleep(min(attente, 2.0))
 
     def signaler(self, cle, http=0, erreur=""):
