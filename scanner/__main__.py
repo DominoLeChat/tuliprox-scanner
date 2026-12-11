@@ -41,6 +41,8 @@ def main():
     threading.Thread(target=moteur.planifier, name="planificateur", daemon=True).start()
     version = Version()
     threading.Thread(target=version.boucle, name="version", daemon=True).start()
+    moteur.version = version
+    threading.Thread(target=moteur.veiller, name="veille", daemon=True).start()
     serveur = creer_serveur(moteur, cx, reglages, journal, version)
     log.info("Interface sur le port %d", cx.port)
     serveur.serve_forever()

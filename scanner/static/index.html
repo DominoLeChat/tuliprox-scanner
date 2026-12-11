@@ -53,7 +53,7 @@
   .doux { color: var(--doux); }
   .petit-texte { font-size: 12px; }
   .outils { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
-  input[type=search], input[type=text], input[type=number], input[type=time] { font: inherit; padding: 5px 8px; border: 1px solid var(--ligne); border-radius: 6px; background: var(--carte); color: var(--texte); }
+  input[type=search], input[type=text], input[type=password], input[type=number], input[type=time] { font: inherit; padding: 5px 8px; border: 1px solid var(--ligne); border-radius: 6px; background: var(--carte); color: var(--texte); }
   input[type=search] { min-width: 240px; }
   .reglage { display: grid; grid-template-columns: 300px 1fr; gap: 6px 16px; padding: 8px 0; border-bottom: 1px solid var(--ligne); align-items: start; }
   .reglage label { font-weight: 500; }
@@ -136,9 +136,10 @@
 
   <section id="onglet-serveurs" hidden>
     <div class="carte">
-      <p>Compare les URL de chaque compte : connexion, temps de réponse, puis quelques chaînes au hasard sur chacune.
-      La meilleure URL remplace l'actuelle dans Tuliprox si elle est nettement meilleure, puis une analyse complète
-      est lancée. Les URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a> ; les comptes sont ceux
+      <p>Compare les URL de chaque compte : connexion, temps de réponse, puis une ou plusieurs chaînes au hasard,
+      avec toutes leurs sources, sur chaque URL. Les URL qui marchent sont écrites dans Tuliprox de la meilleure à la
+      moins bonne (Tuliprox passe à la suivante si une URL tombe), puis Tuliprox est redémarré dès que personne ne
+      regarde. Si la 1re URL change, une analyse complète est relancée. Les URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a> ; les comptes sont ceux
       de Tuliprox.</p>
       <div id="serveurs-prerequis" class="petit-texte"></div>
       <div class="boutons"><button class="principal" onclick="action('serveurs')">Comparer les serveurs maintenant</button></div>
@@ -194,6 +195,34 @@ function son(i) {
   return `${esc(i.acodec.toUpperCase())}${i.aprofil ? " " + esc(i.aprofil) : ""} ${i.akbps || "?"} kb/s`;
 }
 
+function duree(sec) {
+  if (sec == null) return null;
+  if (sec < 60) return "moins d'une minute";
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
+function finVers(sec) {
+  const d = new Date(Date.now() + sec * 1000);
+  return d.toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"}) + (d.toDateString() !== new Date().toDateString() ? " (demain)" : "");
+}
+function direct(l) {
+  if (!l) return "";
+  const lignes = l.comptes.map((c) => `<tr><td colspan="5" style="padding-top:10px"><b>${esc(c.nom)}</b>
+      <span class="doux petit-texte">${esc(c.phase || "")}</span></td></tr>` + c.urls.map((u) => {
+    const etat = u.etat === "ok" ? `<span class="pastille p-ok">OK</span> <span class="doux">${u.latence_ms ?? "?"} ms</span>`
+      : u.etat === "refuse" ? '<span class="pastille">refuse ce compte</span>'
+      : u.etat === "attente" ? '<span class="doux">à vérifier</span>'
+      : `<span class="pastille p-ko">${esc(u.erreur || "erreur")}</span>`;
+    const tests = u.etat === "ok" ? `${u.faits}/${u.total} sources${u.faits ? ` · ${u.parfaits} parfaite(s)` : ""}` : "";
+    const note = u.note != null ? `${Math.round(u.note * 100)} / 100` : "";
+    return `<tr><td>${esc(hote(u.url))}${u.actuelle ? ' <span class="pastille">actuelle</span>' : ""}</td><td>${etat}</td>
+      <td class="doux">${tests}</td><td class="n">${note}</td></tr>`;
+  }).join("")).join("");
+  return `<div class="petit-texte" style="margin-top:6px">Chaînes testées : ${l.chaines.map(esc).join(", ")} (${l.sources} sources, sur chaque URL qui accepte le compte)</div>
+    <table class="petit-texte">${lignes}</table>`;
+}
+
 function hote(u) { return String(u || "").replace(/^https?:\/\//, ""); }
 
 async function rafraichirEtat() {
@@ -210,10 +239,12 @@ async function rafraichirEtat() {
     const cours = t.en_cours.map((c) => `${esc(c.source)} <span class="doux">(${esc(c.compte)})</span>`).join(" · ");
     travail = `<div style="margin-top:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
         <b>${esc(t.libelle)}</b><span class="n">${t.fait}/${t.total} · ${p} %</span>
+        ${t.reste_s != null && !t.attente ? `<span class="doux">reste environ ${duree(t.reste_s)} · fin vers ${finVers(t.reste_s)}</span>` : ""}
         ${t.attente ? `<span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
         <button class="petit" onclick="action('stop')" style="margin-left:auto">Arrêter</button></div>
       <div class="barre"><div style="width:${p}%"></div></div>
-      <div class="doux petit-texte">${cours ? "En test : " + cours : "&nbsp;"}</div>`;
+      <div class="doux petit-texte">${cours ? "En test : " + cours : "&nbsp;"}</div>
+      ${t.genre === "serveurs" ? direct(t.live) : ""}`;
     if (DERNIER_FAIT !== null && t.fait !== DERNIER_FAIT) chargerChaines();
     DERNIER_FAIT = t.fait;
   } else {
@@ -228,7 +259,10 @@ async function rafraichirEtat() {
   const pauses = e.garde.pauses.map((p) => `<div style="margin-top:8px"><span class="pastille p-moyen">Pause de sécurité :
       ${esc(p.compte)} jusqu'à ${quand(p.jusqua)}</span> <span class="doux petit-texte">${esc(p.raison)}</span>
       <button class="petit" onclick="action('lever_pause')">Lever la pause</button></div>`).join("");
-  $("#etat").innerHTML = `${statut}${pauses}${travail}${file}<div class="message doux" id="msg-action"></div>`;
+  const urg = e.urgences.length ? `<div style="margin-top:8px"><span class="pastille p-info">À réparer</span>
+      ${e.urgences.map((u) => `${esc(u.nom)} <span class="doux petit-texte">(panne ${quand(u.ts)} : ${esc(u.source)})</span>`).join(", ")}
+      <span class="doux petit-texte">— dès que la TV est libre</span></div>` : "";
+  $("#etat").innerHTML = `${statut}${pauses}${urg}${travail}${file}<div class="message doux" id="msg-action"></div>`;
 
   const ec = e.echeances, app = e.derniere_application;
   const occupe = t && t.genre === "complet";
@@ -250,11 +284,17 @@ async function rafraichirEtat() {
   const sv = e.serveurs;
   const comptes = e.comptes.map((c) => {
     const r = sv.comptes.find((x) => x.nom === c.nom);
-    return `<dt>${esc(c.nom)}</dt><dd>${esc(hote(c.serveur))}${r && r.decision ? '<div class="doux petit-texte">' + esc(r.decision) + "</div>" : ""}</dd>`;
+    const inf = e.comptes_info[c.nom];
+    let abo = "";
+    if (inf && inf.ok && inf.expiration) {
+      const h = (inf.expiration * 1000 - Date.now()) / 3600000;
+      abo = `<span class="pastille ${h < 24 ? "p-ko" : h < 72 ? "p-moyen" : "p-ok"}">expire ${quand(inf.expiration)}</span>`;
+    } else if (inf && !inf.ok) abo = `<span class="pastille p-ko">${esc(inf.erreur || "refusé")}</span>`;
+    return `<dt>${esc(c.nom)}</dt><dd>${esc(hote(c.serveur))} ${abo}${r && r.decision ? '<div class="doux petit-texte">' + esc(r.decision) + "</div>" : ""}</dd>`;
   }).join("");
   $("#carte-serveurs").innerHTML = `<h3>Serveurs <span class="doux petit-texte" style="font-weight:normal">${sv.nb_urls} URL à comparer</span></h3>
     <div class="doux">${sv.derniere ? "Dernière comparaison " + quand(sv.derniere) : "Jamais comparés."}</div>
-    ${sv.application ? `<div style="margin-top:6px"><span class="pastille ${sv.application.ok ? "p-ok" : "p-moyen"}">${esc(sv.application.message)}</span></div>` : ""}
+    ${sv.application ? `<div style="margin-top:6px"><span style="white-space:normal;border-radius:10px" class="pastille ${sv.application.ok ? "p-ok" : "p-moyen"}">${esc(sv.application.message)}</span></div>` : ""}
     <dl class="infos">${comptes || "<dt>aucun compte</dt><dd>vérifiez source.yml</dd>"}</dl>
     <div class="boutons">
       ${sv.nb_urls ? `<button class="principal" onclick="action('serveurs')" ${t && t.genre === "serveurs" ? "disabled" : ""}>Comparer les serveurs</button>`
@@ -292,7 +332,7 @@ async function recommencer() {
 async function action(nom, cle) {
   const r = await api("/api/action", {action: nom, cle});
   const texte = r.message || r.erreur || "";
-  for (const id of ["#msg-action", "#msg-avance", "#msg-serveurs"]) { const m = $(id); if (m) m.textContent = texte; }
+  for (const id of ["#msg-action", "#msg-avance", "#msg-serveurs", "#msg-notif"]) { const m = $(id); if (m) m.textContent = texte; }
   setTimeout(rafraichirEtat, 500);
 }
 
@@ -363,6 +403,7 @@ function champReglage(d, v) {
   if (d.type === "heure") return `<input type="time" name="${d.nom}" value="${esc(v)}">`;
   if (d.type === "lignes") return `<textarea name="${d.nom}" rows="8" spellcheck="false" style="width:100%;font:12px ui-monospace,Menlo,Consolas,monospace"
       placeholder="http://url-principale&#10;http://url-secours-1&#10;… ou le message du revendeur collé tel quel">${esc(v)}</textarea>`;
+  if (d.type === "secret") return `<input type="password" name="${d.nom}" value="${esc(v)}" style="width:100%" autocomplete="off">`;
   if (d.type === "texte") return `<input type="text" name="${d.nom}" value="${esc(v)}" style="width:100%">`;
   return `<input type="number" name="${d.nom}" value="${v}" min="${d.min}" max="${d.max}" step="${d.type === "float" ? "0.05" : "1"}">
       <span class="doux petit-texte">défaut ${d.defaut}</span>`;
@@ -390,6 +431,8 @@ function afficherReglages() {
     html += bloc; vus++;
   }
   if (q && !vus) html += '<div class="doux">Aucun réglage ne correspond.</div>';
+  if (!q && SECTION === "Notifications") html += `<div class="boutons"><button type="button" onclick="action('tester_notif')">Envoyer un message de test</button>
+    <span class="doux petit-texte">Enregistrez d'abord.</span></div><div class="message doux" id="msg-notif"></div>`;
   $("#form-reglages").innerHTML = html;
   $("#barre-enreg").hidden = avance;
 }
@@ -416,8 +459,8 @@ async function chargerServeurs() {
   const b = r.bilan;
   if (!b) { $("#serveurs-bilan").innerHTML = '<div class="carte doux">Pas encore de comparaison.</div>'; return; }
   let html = `<div class="carte"><div class="doux petit-texte">Comparaison du ${new Date(b.ts * 1000).toLocaleString("fr-FR")}
-    ${b.automatique ? "(automatique)" : ""} · chaînes testées : ${b.chaines.map(esc).join(", ")}</div>`;
-  if (b.application) html += `<div style="margin:8px 0"><span class="pastille ${b.application.ok ? "p-ok" : "p-moyen"}">${esc(b.application.message)}</span></div>`;
+    ${b.automatique ? "(automatique)" : ""} · chaînes testées : ${[...new Set(b.chaines)].map(esc).join(", ")}</div>`;
+  if (b.application) html += `<div style="margin:8px 0"><span style="white-space:normal;border-radius:10px" class="pastille ${b.application.ok ? "p-ok" : "p-moyen"}">${esc(b.application.message)}</span></div>`;
   for (const c of b.comptes) {
     html += `<h2>${esc(c.nom || c.utilisateur)} <span class="doux petit-texte">${esc(c.utilisateur)}</span></h2>
       <div><b>${esc(c.decision || "")}</b></div>

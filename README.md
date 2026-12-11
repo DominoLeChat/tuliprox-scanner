@@ -83,10 +83,11 @@ La comparaison :
 1. teste la connexion de chaque URL (API `player_api.php`) et écarte celles qui ne répondent pas ;
 2. mesure le temps de réponse des autres (médiane de 5 appels) ;
 3. teste des chaînes tirées au hasard, avec toutes leurs sources, sur chaque URL (2 chaînes par défaut) ;
-4. garde la meilleure (note, puis vitesse, puis temps de réponse). Elle remplace l'actuelle si celle-ci ne marche
-   plus ou si l'écart dépasse le réglage (10 points par défaut) ;
-5. modifie l'URL dans `source.yml` (copie dans `/data/sauvegardes`), attend que personne ne regarde, redémarre
-   Tuliprox, oublie l'historique des tests (mesuré sur l'ancienne URL) et lance une analyse complète.
+4. classe les URL qui marchent (note, puis vitesse, puis temps de réponse) et, si l'ordre change, même d'un point,
+   écrit cette liste dans `source.yml` sous forme de bloc `provider:` (`url: provider://scanner_<compte>`) : Tuliprox
+   utilise la première et passe à la suivante si elle tombe (copie de l'ancien fichier dans `/data/sauvegardes`) ;
+5. attend que personne ne regarde, redémarre Tuliprox, et relance une analyse complète si la 1re URL a changé
+   (l'historique des tests est gardé).
 
 Elle se lance à la main (page d'accueil ou onglet Serveurs) et d'elle-même avant l'analyse de nuit tous les 7 jours (réglable).
 Le redémarrage passe par le socket Docker : quiconque y accède contrôle tout Docker sur la machine, donc gardez
@@ -108,18 +109,34 @@ tant que la façon de mesurer, la cible, les comptes et leurs serveurs n'ont pas
 redémarrage, elle reprend d'elle-même ; après « Arrêter », le bouton « Reprendre l'analyse » la relance.
 « Recommencer l'analyse depuis le début » (Réglages › Avancé) repart de zéro en gardant l'historique.
 
+### Réparation rapide
+
+Quand une source lâche pendant qu'on regarde (Tuliprox le signale dans son état de santé), la chaîne est retestée
+2 min après la fin du visionnage (réglable), avant tout le reste : une analyse complète en cours est mise de côté puis
+reprend là où elle en était. Le nouvel ordre est envoyé à Tuliprox aussitôt. Une même chaîne n'est pas réparée plus
+d'une fois toutes les 30 min.
+
+### Notifications Telegram
+
+Dans **Réglages › Notifications**, collez le jeton du bot et l'identifiant du chat (ceux de Tuliprox conviennent :
+`config.yml › messaging › telegram`), puis cochez ce qui vous intéresse : chaîne réparée, chaînes sans source qui
+marche, pause de sécurité, changement de serveur, Tuliprox injoignable (après 5 min), abonnement qui expire (moins de
+24 h avant la date donnée par le fournisseur), fin d'analyse, mise à jour du scanner. Un bouton envoie un message de
+test.
+
 ## Interface
 
 `http://<serveur>:8097`
 
-- **Accueil** : l'état de Tuliprox et l'analyse en cours (avec Arrêter), puis deux cartes : **Chaînes** (chaînes
+- **Accueil** : l'état de Tuliprox, l'opération en cours avec le temps restant estimé et l'heure de fin (avec
+  Arrêter ; pendant une comparaison des serveurs, le détail URL par URL en direct), puis deux cartes : **Chaînes** (chaînes
   fiables, prochaines analyses, boutons « Analyser toutes les chaînes » ou « Reprendre l'analyse » et « Contrôle
-  rapide ») et **Serveurs** (serveur actuel de chaque compte, dernière comparaison, « Comparer les serveurs »).
+  rapide ») et **Serveurs** (serveur actuel et date d'expiration de chaque compte, dernière comparaison, « Comparer les serveurs »).
 - **Chaînes** : la sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
-- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Sécurité). L'onglet **Avancé** regroupe
+- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Notifications, Sécurité). L'onglet **Avancé** regroupe
   les actions rares : lever une pause de sécurité, appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
   réinitialiser (avec confirmation).
 - **Journal** : les derniers évènements.

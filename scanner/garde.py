@@ -31,6 +31,7 @@ class Garde:
         self._verrou = threading.Lock()
         self._ouvertures = collections.deque()        # horodatage des dernières connexions, tous comptes
         self._comptes = {}                            # utilisateur -> {erreurs, pauses, jusqua, raison}
+        self.sur_pause = None                         # rappel (compte, minutes, raison) pour les notifications
 
     def _etat(self, cle):
         return self._comptes.setdefault(cle, {"erreurs": 0, "pauses": 0, "jusqua": 0.0, "raison": ""})
@@ -83,6 +84,14 @@ class Garde:
                 e["raison"] = ("le fournisseur demande de ralentir (HTTP 429)" if http == 429
                                else f"{seuil} refus de suite, dernier : {erreur or 'HTTP %s' % http}")
                 log.warning("Pause de sécurité de %d min pour %s : %s", minutes, cle, e["raison"])
+                rappel = (self.sur_pause, minutes, e["raison"])
+            else:
+                return
+        if rappel[0] is not None:
+            try:
+                rappel[0](cle, rappel[1], rappel[2])
+            except Exception:
+                log.exception("Notification de pause impossible")
 
     def lever(self):
         with self._verrou:

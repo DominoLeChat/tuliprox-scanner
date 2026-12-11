@@ -34,6 +34,12 @@ DEFINITIONS = [
      "reprend toujours là où elle en était, sauf si la mesure, les comptes ou les serveurs ont changé."),
     ("reprise_apres_min", 15, 1, 240, "Reprise après un visionnage (min)",
      "Délai sans spectateur avant de reprendre les tests (zapping, pause pub…)."),
+    ("reparation_auto", True, None, None, "Réparer une chaîne après une panne pendant un visionnage",
+     "Quand Tuliprox signale qu'une source a lâché, toutes les sources de la chaîne sont retestées dès que la TV est "
+     "libre, avant le reste (une analyse en cours est mise de côté puis reprise), et l'ordre est corrigé aussitôt."),
+    ("reparation_apres_min", 2, 1, 60, "Réparation après un visionnage (min)",
+     "Délai sans spectateur avant de réparer : plus court que la reprise normale, pour que la chaîne soit prête au "
+     "prochain zapping."),
     ("Mesure", None, None, None, None, None),
     ("comptes_en_parallele", True, None, None, "Tester les deux comptes en même temps",
      "Deux fois plus rapide. À décocher si vous soupçonnez votre connexion de ralentir les tests."),
@@ -69,12 +75,28 @@ DEFINITIONS = [
     ("serveurs_chaines_completes", 2, 1, 10, "Chaînes testées au hasard sur chaque URL",
      "Chacune avec toutes ses sources (souvent 3 à 5). Plus de chaînes = comparaison plus sûre mais plus longue : "
      "compter environ 25 s par source et par URL."),
-    ("serveurs_ecart", 10, 0, 50, "Gain minimum pour changer d'URL (points)",
-     "Note moyenne sur 100. Évite de changer pour une différence due au hasard."),
-    ("serveurs_appliquer", True, None, None, "Changer l'URL dans Tuliprox automatiquement",
-     "Modifie source.yml (monté sans « :ro ») puis redémarre Tuliprox (socket Docker), jamais pendant un visionnage."),
+    ("serveurs_appliquer", True, None, None, "Classer les URL dans Tuliprox automatiquement",
+     "Écrit dans source.yml (monté sans « :ro ») la liste des URL qui marchent, de la meilleure à la moins bonne : "
+     "Tuliprox utilise la 1re et passe à la suivante si elle échoue. Puis redémarre Tuliprox (socket Docker), jamais "
+     "pendant un visionnage. Si la 1re URL change, une analyse complète est relancée."),
     ("serveurs_auto_jours", 7, 0, 60, "Refaire la comparaison tous les N jours (0 = à la main)",
      "Juste avant l'analyse de nuit."),
+    ("Notifications", None, None, None, None, None),
+    ("telegram_token", "", None, None, "Jeton du bot Telegram",
+     "Celui de Tuliprox convient (config.yml › messaging › telegram › bot_token)."),
+    ("telegram_chats", "", None, None, "Identifiant(s) du chat",
+     "config.yml › messaging › telegram › chat_ids ; plusieurs séparés par des virgules."),
+    ("notif_reparation", True, None, None, "Chaîne réparée après une panne",
+     "Une source a lâché pendant un visionnage : résultat de la réparation."),
+    ("notif_chaine_hs", True, None, None, "Chaînes sans source qui marche",
+     "Après une analyse complète ; une fois par jour au plus pour une même chaîne."),
+    ("notif_pause", True, None, None, "Pause de sécurité", "Un compte a été mis en pause après des refus du fournisseur."),
+    ("notif_serveur", True, None, None, "Changement de serveur", "L'URL d'un compte a été changée, ou aucune ne marche."),
+    ("notif_tuliprox", True, None, None, "Tuliprox injoignable", "Après 5 min sans réponse, puis à son retour."),
+    ("notif_expiration", True, None, None, "Abonnement qui expire",
+     "Moins de 24 h avant la date de fin donnée par le fournisseur, ou si le compte est refusé."),
+    ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée."),
+    ("notif_maj", False, None, None, "Mise à jour du scanner disponible", None),
     ("Sécurité", None, None, None, None, None),
     ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers le fournisseur",
      "Tous comptes confondus (flux et appels d'API), espacées régulièrement : évite d'être pris pour du « flood ». "
@@ -162,7 +184,7 @@ def definitions_pour_ui():
             continue
         type_ = "bool" if isinstance(defaut, bool) else "int" if isinstance(defaut, int) else \
             "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin") else \
-            "lignes" if nom == "serveurs" else "texte"
+            "lignes" if nom == "serveurs" else "secret" if nom == "telegram_token" else "texte"
         sortie.append({"nom": nom, "section": section, "type": type_, "defaut": defaut, "min": mini, "max": maxi,
                        "libelle": libelle, "aide": aide})
     return sortie

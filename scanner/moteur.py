@@ -12,6 +12,7 @@ import time
 
 from . import classement, serveurs
 from .garde import Garde
+from .notifications import Notifications, esc
 from .fournisseur import Compte, lire_comptes
 from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
@@ -27,21 +28,51 @@ NOTE_APRES_2E_ESSAI = 0.9     # Tuliprox réessaie aussi : le spectateur attend 
 ENVOI_PENDANT_ANALYSE_S = 120  # pendant une analyse, l'ordre est envoyé à Tuliprox au plus toutes les 2 min
 REFRAICHIR_GROUPES_S = 1800
 DELAI_MIN_ENTRE_NUITS_H = 12
-REPRISE_MAX_J = 3             # une analyse interrompue depuis plus longtemps repart de zéro  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
+REPRISE_MAX_J = 3
+REPARATION_MIN_ENTRE_MIN = 30   # une même chaîne n'est pas réparée plus d'une fois par demi-heure
+TULIPROX_ALERTE_S = 300         # Tuliprox injoignable depuis 5 min : notification
+INFOS_COMPTES_S = 6 * 3600      # date d'expiration des comptes relue toutes les 6 h             # une analyse interrompue depuis plus longtemps repart de zéro  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
 
 
 class Travail:
-    def __init__(self, genre, libelle, total):
+    def __init__(self, genre, libelle, total, estime_s=None):
         self.genre, self.libelle, self.total = genre, libelle, total
         self.fait = 0
+        self.fait_depart = 0          # déjà fait au démarrage (reprise) : ne compte pas dans la vitesse
+        self.estime_s = estime_s      # durée estimée d'un élément, tant qu'on n'a pas mesuré
         self.debut = time.time()
+        self.pause_s = 0.0            # temps passé à attendre que la TV se libère
         self.en_cours = {}
         self.attente = None
+        self.phase = None
+        self.live = None              # détail en direct (comparaison des serveurs)
+        self.reprise_min = None       # délai sans spectateur avant de tester (None = réglage général)
+        self.preemptible = False      # une réparation urgente peut interrompre ce travail
         self.stop = threading.Event()
 
+    def reste_s(self):
+        restants = self.total - self.fait
+        if restants <= 0:
+            return 0
+        faits = self.fait - self.fait_depart
+        ecoule = time.time() - self.debut - self.pause_s
+        if faits >= 3 and ecoule > 60:
+            return restants * ecoule / faits
+        return restants * self.estime_s if self.estime_s else None
+
     def public(self):
+        reste = self.reste_s()
         return {"genre": self.genre, "libelle": self.libelle, "total": self.total, "fait": self.fait,
-                "debut": self.debut, "en_cours": list(self.en_cours.values()), "attente": self.attente}
+                "debut": self.debut, "en_cours": list(self.en_cours.values()), "attente": self.attente,
+                "phase": self.phase, "reste_s": round(reste) if reste is not None else None, "live": self._direct()}
+
+    def _direct(self):
+        if not callable(self.live):
+            return self.live
+        try:
+            return self.live()
+        except (RuntimeError, ValueError):      # liste modifiée pendant la lecture : on réessaiera au rafraîchissement
+            return None
 
 
 class _Coupure:
@@ -75,6 +106,14 @@ class Moteur:
         self.derniere_application = base.lire("derniere_application")
         self._cache_classement = None
         self.garde = Garde(reglages)
+        self.notif = Notifications(reglages, base)
+        self.garde.sur_pause = lambda cle, minutes, raison: self.notif.envoyer(
+            "pause", f"⏸️ <b>Pause de sécurité</b> pour {esc(cle)} : {minutes} min\n{esc(raison)}")
+        self.urgences = collections.OrderedDict()     # chaînes à réparer : clé -> {ts, detail, titre}
+        self._reparees = {}
+        self.version = None
+        self._tuliprox_ko_depuis = None
+        self._tuliprox_ko_notifie = False
         self._renoter_lentes()
         self._oublier_vitesses_v1()
 
@@ -216,14 +255,19 @@ class Moteur:
 
     def _attendre_libre(self, travail, echeance=None):
         """Attend que personne ne regarde depuis `reprise_apres_min`. False si le travail doit s'arrêter."""
+        debut_attente = time.time()
         while True:
             if travail.stop.is_set():
                 return False
             if echeance and time.time() >= echeance:
                 return False
-            attente = self.reglages.reprise_apres_min * 60 - self.libre_depuis()
+            delai_min = travail.reprise_min if travail.reprise_min is not None else self.reglages.reprise_apres_min
+            attente = delai_min * 60 - self.libre_depuis()
+            if travail.preemptible and self.urgences:
+                return True                     # l'ouvrier s'arrête pour laisser passer la réparation
             if not self.occupe and attente <= 0:
                 travail.attente = None
+                travail.pause_s += max(0.0, time.time() - debut_attente - 1)
                 return True
             if self.tuliprox_erreur:
                 travail.attente = "Tuliprox injoignable"
@@ -284,10 +328,11 @@ class Moteur:
                     >= en_cours["debut"])
         return dict(en_cours, faits=faits, total=len(membres))
 
-    def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False):
+    def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False, libelle=None,
+                          reprise_min=None):
         membres = self._membres_ordonnes(groupes, nuit)
-        libelle = {"nuit": "Analyse de nuit", "complet": "Analyse complète", "chaine": f"Analyse de {groupes[0]['nom']}"
-                   if groupes else "Analyse"}[genre_travail]
+        libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète",
+                              "chaine": f"Analyse de {groupes[0]['nom']}" if groupes else "Analyse"}[genre_travail]
         total, deja = len(membres), 0
         if genre_travail == "complet":
             en_cours, precedente = self.analyse_interrompue() if reprendre else None, self.base.lire("analyse_en_cours")
@@ -304,8 +349,12 @@ class Moteur:
                     log.info("Analyse précédente non reprise (mesure, comptes ou serveurs changés, ou trop ancienne)")
                 self.base.ecrire("analyse_en_cours", {"empreinte": self.empreinte(), "debut": time.time(),
                                                       "arretee": False})
-        travail = Travail(genre_travail, libelle, total)
-        travail.fait = deja
+        r = self.reglages
+        nb_comptes = len({c.nom for e in {mb["entree"] for mb in membres} for c in self._comptes_pour(e, "complet")}) or 1
+        travail = Travail(genre_travail, libelle, total,
+                          estime_s=(r.observation_s + 12) / (nb_comptes if r.comptes_en_parallele else 1))
+        travail.fait = travail.fait_depart = deja
+        travail.reprise_min = reprise_min
         if not membres:
             log.info("%s : rien à tester", libelle)
             if genre_travail == "complet":
@@ -324,10 +373,15 @@ class Moteur:
         verrou = threading.Lock()
         un_a_la_fois = threading.Lock() if not self.reglages.comptes_en_parallele else None
 
+        preemptible = genre_travail in ("complet", "nuit")
+        travail.preemptible = preemptible
+
         def ouvrier(compte):
             file = par_entree[compte.entree]
             while True:
                 if not self._attendre_libre(travail, echeance):
+                    return
+                if preemptible and self.urgences:       # une chaîne à réparer passe avant
                     return
                 with verrou:
                     if not file:
@@ -360,12 +414,20 @@ class Moteur:
         dernier_envoi = time.time()
         while any(f.is_alive() for f in fils):
             time.sleep(2)
+            if self._activite_depuis_sync and not self.occupe:
+                self.synchroniser_sante()        # une panne pendant le visionnage ? la réparer sans attendre la fin
             if self.reglages.application_auto and time.time() - dernier_envoi > ENVOI_PENDANT_ANALYSE_S:
                 self.appliquer_si_besoin()
                 dernier_envoi = time.time()
         termine = travail.fait >= travail.total
         with self._verrou:
             self.travail = None
+        if not termine and preemptible and self.urgences and not travail.stop.is_set():
+            log.info("%s mise de côté pour réparer %s ; elle reprendra ensuite", libelle,
+                     ", ".join(u["nom"] for u in self.urgences.values()))
+            if genre_travail == "complet":
+                self.demandes.appendleft(("complet", None))
+            return False
         if genre_travail == "complet":
             en_cours = self.base.lire("analyse_en_cours")
             if termine:
@@ -438,9 +500,10 @@ class Moteur:
                     continue
                 vus.add(c.utilisateur)
                 actuelle = serveurs.normaliser(c.url)
-                urls = [actuelle] + [u for u in liste if u != actuelle]
+                ordre = [serveurs.normaliser(u) for u in c.serveurs] or [actuelle]
+                urls = list(dict.fromkeys(ordre + liste))
                 sortie.append({"utilisateur": c.utilisateur, "mot_de_passe": c.mot_de_passe, "urls": urls,
-                               "actuelle": actuelle, "nom": c.nom, "entree": c.entree})
+                               "actuelle": actuelle, "ordre_actuel": ordre, "nom": c.nom, "entree": c.entree})
         return sortie
 
     def _comparer_serveurs(self, automatique=False):
@@ -457,19 +520,42 @@ class Moteur:
             for src in ordre.get(g["cle"]) or []:
                 sources.append({"chaine": g["nom"], "titre": src["titre"], "provider_id": src["provider_id"]})
         total = sum(len(c["urls"]) for c in comptes) * (1 + len(sources))
-        travail = Travail("serveurs", "Comparaison des serveurs", total)
+        travail = Travail("serveurs", "Comparaison des serveurs", total,
+                          estime_s=(r.controle_s + 8) / max(1, len(comptes)))
         with self._verrou:
             self.travail = travail
         log.info("Comparaison des serveurs : %d compte(s), %d URL, %s au hasard (%d sources)", len(comptes),
                  sum(len(c["urls"]) for c in comptes), ", ".join(g["nom"] for g in echantillon), len(sources))
         resultats = []
 
+        def direct():
+            sortie = []
+            for res in list(resultats):
+                urls = []
+                for l in list(res["urls"]):
+                    tests = list(l["tests"])
+                    cx = l["connexion"]
+                    urls.append({"url": l["url"], "actuelle": l["url"] == res["actuelle"],
+                                 "etat": "ok" if cx.get("ok") else "refuse" if cx.get("refuse") else "ko",
+                                 "erreur": cx.get("erreur"), "latence_ms": l.get("latence_ms"),
+                                 "faits": len(tests), "total": len(sources) if cx.get("ok") else 0,
+                                 "parfaits": sum(1 for t in tests if t["note"] >= 0.99),
+                                 "note": round(sum(t["note"] for t in tests) / len(tests), 3) if tests else None})
+                for u in res["a_verifier"]:
+                    urls.append({"url": u, "actuelle": u == res["actuelle"], "etat": "attente"})
+                sortie.append({"nom": res["nom"], "phase": res.get("phase"), "urls": urls})
+            return {"chaines": [g["nom"] for g in echantillon], "sources": len(sources), "comptes": sortie}
+
+        travail.live = direct
+
         def comparer(c):
             res = {"utilisateur": c["utilisateur"], "nom": c["nom"], "entree": c["entree"], "actuelle": c["actuelle"],
-                   "urls": []}
+                   "ordre_actuel": c["ordre_actuel"], "urls": [], "a_verifier": list(c["urls"]),
+                   "phase": "connexion aux URL"}
             resultats.append(res)
             # 1. l'URL répond-elle et accepte-t-elle le compte ?  2. « ping » des URL qui marchent
-            for url in c["urls"]:
+            for i, url in enumerate(c["urls"]):
+                res["phase"] = f"connexion et temps de réponse : URL {i + 1}/{len(c['urls'])} ({url})"
                 if not self.garde.attendre(c["utilisateur"], travail):
                     return
                 info = serveurs.connexion(url, c["utilisateur"], c["mot_de_passe"])
@@ -484,13 +570,19 @@ class Moteur:
                     (log.info if info.get("refuse") else log.warning)("%s sur %s : %s", c["nom"], url, info.get("erreur"))
                     travail.fait += len(sources)
                 res["urls"].append(ligne)
+                res["a_verifier"].remove(url)
                 travail.fait += 1
+            ok = [l for l in res["urls"] if l["connexion"].get("ok")]
+            n_tests, fait_tests = len(ok) * len(sources), 0
             # 3. quelques chaînes au hasard sur chaque URL qui marche, à tour de rôle
             for src in sources:
                 for ligne in res["urls"]:
                     if not ligne["connexion"].get("ok"):
                         continue
                     note = None
+                    fait_tests += 1
+                    res["phase"] = (f"test {fait_tests}/{n_tests} : {src['chaine']} · {src['titre']} "
+                                    f"sur {ligne['url']}")
                     while note is None:
                         if not self._attendre_libre(travail):
                             return
@@ -519,11 +611,22 @@ class Moteur:
                     log.info("serveur %s · %s : %s", ligne["url"], src["titre"], verdict)
                     travail.fait += 1
 
-        fils = [threading.Thread(target=comparer, args=(c,), daemon=True) for c in comptes]
+        def comparer_protege(c):
+            try:
+                comparer(c)
+            finally:
+                for res in resultats:
+                    if res["utilisateur"] == c["utilisateur"]:
+                        res["phase"] = "terminé"
+
+        fils = [threading.Thread(target=comparer_protege, args=(c,), daemon=True) for c in comptes]
         for f in fils:
             f.start()
         for f in fils:
             f.join()
+        for res in resultats:
+            res.pop("a_verifier", None)
+            res.pop("phase", None)
         arrete = travail.stop.is_set()
         with self._verrou:
             self.travail = None
@@ -545,22 +648,21 @@ class Moteur:
             valides.sort(key=lambda l: (-l["note"], -(l["vitesse"] or 0), l["latence_ms"] or 9999))
             meilleure = valides[0] if valides else None
             res["meilleure"] = meilleure["url"] if meilleure else None
-            actuelle = next((l for l in res["urls"] if l["url"] == res["actuelle"]), None)
-            if not res["actuelle"]:
-                res["decision"] = "compte non utilisé par Tuliprox"
-            elif not meilleure:
+            ordre = [l["url"] for l in valides]
+            res["ordre"] = ordre
+
+            def court(l):
+                return f"{serveurs.hote(l['url'])} ({round(l['note'] * 100)})"
+            if not valides:
                 res["decision"] = "aucune URL n'a fonctionné : rien n'est changé"
-            elif meilleure["url"] == res["actuelle"]:
-                res["decision"] = "l'URL actuelle est la meilleure"
+            elif ordre == res["ordre_actuel"]:
+                res["decision"] = ("l'URL actuelle est la seule qui marche" if len(ordre) == 1
+                                   else "l'ordre actuel est déjà le meilleur")
             else:
-                gain = meilleure["note"] - ((actuelle or {}).get("note") or 0)
-                panne = not (actuelle and actuelle["connexion"].get("ok"))
-                if panne or gain * 100 >= r.serveurs_ecart:
-                    res["decision"] = (f"changer pour {meilleure['url']} (" +
-                                       ("l'actuelle ne répond pas" if panne else f"+{round(gain * 100)} points") + ")")
-                    changements[res["utilisateur"]] = meilleure["url"]
-                else:
-                    res["decision"] = f"{meilleure['url']} un peu meilleure (+{round(gain * 100)} pts), pas assez pour changer"
+                changements[res["utilisateur"]] = (res["nom"], ordre)
+                res["premiere_changee"] = ordre[0] != res["actuelle"]
+                res["decision"] = "changer pour : " + " › ".join(court(l) for l in valides[:6]) + \
+                    (f" › … ({len(valides)} URL)" if len(valides) > 6 else "")
             log.info("Serveurs de %s : %s", res["nom"] or res["utilisateur"], res["decision"])
         bilan = {"ts": time.time(), "automatique": automatique, "comptes": resultats, "chaines": [s["chaine"] for s in sources],
                  "application": None}
@@ -569,9 +671,17 @@ class Moteur:
             if (bilan["application"] or {}).get("changements"):
                 for res in resultats:
                     if res["utilisateur"] in changements:
-                        res["decision"] = res["decision"].replace("changer pour", "passé sur", 1)
+                        res["decision"] = res["decision"].replace("changer pour :", "nouvel ordre :", 1)
         self.base.ecrire("serveurs", bilan)
         self.base.ecrire("derniere_comparaison", time.time())
+        app = bilan.get("application") or {}
+        if changements:
+            lignes = [f"• {esc(res['nom'])} : {esc(res['decision'])}" for res in resultats if res["utilisateur"] in changements]
+            self.notif.envoyer("serveur", "🔀 <b>Serveurs</b>\n" + "\n".join(lignes) + f"\n{esc(app.get('message', ''))}")
+        for res in resultats:
+            if res.get("decision", "").startswith("aucune URL"):
+                self.notif.envoyer("serveur", f"⚠️ <b>Serveurs</b> : aucune URL n'a fonctionné pour {esc(res['nom'])}",
+                                   cle=f"aucune_url:{res['nom']}", une_fois_par_h=24)
         return bilan
 
     def _appliquer_serveurs(self, changements, auto):
@@ -585,8 +695,11 @@ class Moteur:
                 msg += " (le fichier est monté en lecture seule : retirez « :ro » du volume)"
             log.error("%s", msg)
             return {"ok": False, "message": msg}
-        log.warning("source.yml modifié (%s), sauvegarde : %s", ", ".join(f"{u} → {url}" for u, url in changements.items()),
-                    copie)
+        log.warning("source.yml modifié (%s), sauvegarde : %s",
+                    ", ".join(f"{nom} → {' › '.join(urls)}" for nom, urls in changements.values()), copie)
+        premiere_changee = any(urls[0] != next((serveurs.normaliser(c.url) for l in self.comptes.values() for c in l
+                                                if c.utilisateur == u), None)
+                               for u, (_nom, urls) in changements.items())
         travail = Travail("serveurs", "Redémarrage de Tuliprox", 1)
         with self._verrou:
             self.travail = travail
@@ -600,7 +713,8 @@ class Moteur:
             msg = f"source.yml modifié, mais {msg} : redémarrez Tuliprox vous-même"
             log.warning("%s", msg)
             self._recharger_comptes()
-            return {"ok": False, "message": msg, "sauvegarde": copie, "changements": changements}
+            return {"ok": False, "message": msg, "sauvegarde": copie, "changements": changements,
+                    "premiere_changee": premiere_changee}
         log.info("%s ; attente du retour de Tuliprox…", msg)
         time.sleep(15)
         for _ in range(60):                         # jusqu'à 5 min : mise à jour des listes au démarrage
@@ -608,10 +722,11 @@ class Moteur:
                 break
             time.sleep(5)
         self._recharger_comptes()
-        self.base.vider()                          # les scores mesurés sur l'ancien serveur ne valent plus
         self.invalider()
-        return {"ok": True, "message": f"source.yml mis à jour et Tuliprox redémarré ; historique remis à zéro",
-                "sauvegarde": copie, "changements": changements}
+        return {"ok": True, "sauvegarde": copie, "changements": changements, "premiere_changee": premiere_changee,
+                "message": "source.yml mis à jour et Tuliprox redémarré" +
+                           (" ; nouvelle analyse complète sur la nouvelle 1re URL" if premiere_changee else
+                            " ; 1re URL inchangée, l'analyse n'est pas à refaire")}
 
     def _recharger_comptes(self):
         try:
@@ -651,10 +766,138 @@ class Moteur:
                     self.base.ajouter_incident(cle[0], cle[1], detail)
                     log.warning("Panne réelle : %s — %s", titre, detail)
                     nouveaux += 1
+                    self._signaler_panne(cle, titre, detail)
         self._sante_precedente = etat
         self._derniere_sync = time.time()
         if nouveaux:
             self.invalider()
+
+    # == réparation rapide après une vraie panne =================================================================
+    def _signaler_panne(self, cle_membre, titre, detail):
+        if not self.reglages.reparation_auto:
+            return
+        for g in self.groupes:
+            if any((mb["entree"], mb["stream_id"]) == cle_membre for mb in g["membres"]):
+                if time.time() - self._reparees.get(g["cle"], 0) < REPARATION_MIN_ENTRE_MIN * 60:
+                    continue
+                if g["cle"] not in self.urgences:
+                    self.urgences[g["cle"]] = {"nom": g["nom"], "ts": time.time(), "source": titre, "detail": detail}
+                    log.info("%s : réparation prévue dès que la TV est libre depuis %d min", g["nom"],
+                             self.reglages.reparation_apres_min)
+
+    def _reparer(self, cle):
+        info = self.urgences.get(cle)
+        groupe = next((g for g in self.groupes if g["cle"] == cle), None)
+        if not groupe:
+            self.urgences.pop(cle, None)
+            return
+        avant = (self.classement().get(cle) or [None])[0]
+        termine = self._analyse_complete("chaine", [groupe], libelle=f"Réparation de {groupe['nom']}",
+                                         reprise_min=self.reglages.reparation_apres_min)
+        if not termine:
+            if self.travail is None and not self.occupe and cle in self.urgences:
+                self.urgences.pop(cle, None)          # arrêtée à la main : on n'insiste pas
+            return
+        self.urgences.pop(cle, None)
+        self._reparees[cle] = time.time()
+        self.invalider()
+        resultat = self.appliquer_si_besoin()
+        sources = self.classement().get(cle) or []
+        apres = sources[0] if sources else None
+        fiab = classement.fiabilite_chaine(sources)
+        if apres is None or fiab < 0.5:
+            bilan = "⚠️ aucune source fiable pour le moment"
+        elif avant and apres["entree"] == avant["entree"] and apres["stream_id"] == avant["stream_id"]:
+            bilan = f"1re source inchangée, elle refonctionne : {esc(apres['titre'])} ({round(apres['fiabilite'] * 100)} %)"
+        else:
+            bilan = f"nouvelle 1re source : {esc(apres['titre'])} ({round(apres['fiabilite'] * 100)} %)"
+        envoye = (resultat or {}).get("ok") if isinstance(resultat, dict) else None
+        log.info("Réparation de %s terminée : %s", groupe["nom"], bilan)
+        self.notif.envoyer("reparation", f"🔧 <b>{esc(groupe['nom'])}</b> : panne pendant un visionnage "
+                                         f"({esc(info['source'] if info else '?')}).\n"
+                                         f"{len(groupe['membres'])} source(s) retestée(s) ; {bilan}."
+                                         + ("" if envoye is not False else "\nL'ordre n'a pas pu être envoyé à Tuliprox."))
+
+    def _chaines_hs(self):
+        cl = self.classement()
+        return [g for g in self.groupes if classement.fiabilite_chaine(cl.get(g["cle"]) or []) < 0.5
+                and any(s.get("teste") for s in cl.get(g["cle"]) or [])]
+
+    def _bilan_analyse(self, libelle, travail_debut):
+        cl = self.classement()
+        sures = sum(1 for s in cl.values() if s and s[0]["fiable"])
+        duree = time.time() - travail_debut
+        self.notif.envoyer("analyse", f"📊 <b>{esc(libelle)} terminée</b> en {int(duree // 3600)} h "
+                                      f"{int(duree % 3600 // 60):02d}\n{sures}/{len(self.groupes)} chaînes avec une 1re "
+                                      f"source fiable.")
+        hs = self._chaines_hs()
+        nouvelles = self.notif.filtrer([f"hs:{g['cle']}" for g in hs], une_fois_par_h=24)
+        hs = [g for g in hs if f"hs:{g['cle']}" in nouvelles]
+        if hs:
+            self.notif.envoyer("chaine_hs", "📺 <b>Chaînes sans source qui marche</b>\n" +
+                               "\n".join(f"• {esc(g['nom'])}" for g in hs[:30]) +
+                               (f"\n… et {len(hs) - 30} autres" if len(hs) > 30 else ""))
+
+    # == veille : Tuliprox, expiration des comptes, mises à jour ==================================================
+    def veiller(self):
+        prochaine_lecture_comptes = time.time() + 120
+        while True:
+            try:
+                self._veiller_tuliprox()
+                if self.version is not None:
+                    v = self.version.public()
+                    if v.get("etat") == "maj" and v.get("derniere"):
+                        self.notif.envoyer("maj", f"⬆️ <b>Mise à jour du scanner disponible</b> "
+                                                  f"({esc(v['derniere'].get('commit'))})\n"
+                                                  f"{esc(v['derniere'].get('message') or '')}",
+                                           cle=f"maj:{v['derniere'].get('commit')}")
+                if time.time() >= prochaine_lecture_comptes:
+                    self.lire_infos_comptes()
+                    prochaine_lecture_comptes = time.time() + INFOS_COMPTES_S
+            except Exception:
+                log.exception("Erreur de la veille")
+            time.sleep(30)
+
+    def _veiller_tuliprox(self):
+        if self.tuliprox_erreur:
+            if self._tuliprox_ko_depuis is None:
+                self._tuliprox_ko_depuis = time.time()
+            elif not self._tuliprox_ko_notifie and time.time() - self._tuliprox_ko_depuis > TULIPROX_ALERTE_S:
+                self._tuliprox_ko_notifie = self.notif.envoyer(
+                    "tuliprox", f"🚨 <b>Tuliprox ne répond plus</b> depuis 5 min\n{esc(self.tuliprox_erreur)}") or True
+        elif self._tuliprox_ko_depuis is not None:
+            duree = round((time.time() - self._tuliprox_ko_depuis) / 60)
+            if self._tuliprox_ko_notifie:
+                self.notif.envoyer("tuliprox", f"✅ <b>Tuliprox répond de nouveau</b> (coupure d'environ {duree} min)")
+            self._tuliprox_ko_depuis, self._tuliprox_ko_notifie = None, False
+
+    def lire_infos_comptes(self):
+        """Statut et date d'expiration de chaque compte de Tuliprox, sur son URL actuelle."""
+        infos, vus = self.base.lire("comptes_info", {}) or {}, set()
+        for comptes in self.comptes.values():
+            for c in comptes:
+                if c.utilisateur in vus:
+                    continue
+                vus.add(c.utilisateur)
+                if not self.garde.attendre(c.utilisateur):
+                    continue
+                r = serveurs.connexion(serveurs.normaliser(c.url), c.utilisateur, c.mot_de_passe)
+                if r.get("http") and not r.get("refuse"):
+                    self.garde.signaler(c.utilisateur, r["http"])
+                infos[c.nom] = dict(r, ts=time.time(), serveur=serveurs.normaliser(c.url))
+                exp = r.get("expiration")
+                if r.get("ok") and exp:
+                    reste_h = (exp - time.time()) / 3600
+                    if 0 < reste_h <= 24:
+                        quand = dt.datetime.fromtimestamp(exp).strftime("%d/%m à %H:%M")
+                        self.notif.envoyer("expiration", f"⏳ <b>Abonnement {esc(c.nom)}</b> : expire le {quand} "
+                                                         f"(dans {max(1, round(reste_h))} h)", cle=f"exp:{c.nom}:{exp}")
+                elif not r.get("ok") and (r.get("refuse") or "refusé" in (r.get("erreur") or "")):
+                    self.notif.envoyer("expiration", f"⛔ <b>Compte {esc(c.nom)} refusé</b> par son serveur "
+                                                     f"({esc(r.get('erreur'))}) : abonnement expiré ?",
+                                       cle=f"refus:{c.nom}", une_fois_par_h=24)
+        self.base.ecrire("comptes_info", infos)
+        return infos
 
     # == envoi de l'ordre à Tuliprox =============================================================================
     def appliquer_si_besoin(self, force=False):
@@ -789,6 +1032,8 @@ class Moteur:
         if genre == "lever_pause":
             leves = self.garde.lever()
             return "pause levée : " + ", ".join(leves) if leves else "aucun compte en pause"
+        if genre == "tester_notif":
+            return self.notif.tester()
         if genre == "appliquer":
             return self.appliquer()["message"]
         if genre == "actualiser":
@@ -818,6 +1063,10 @@ class Moteur:
             self.synchroniser_sante()
         self.appliquer_si_besoin()
 
+        if self.urgences and not self.occupe:
+            self._reparer(next(iter(self.urgences)))
+            return
+
         if self.demandes:
             genre, cle = self.demandes.popleft()
             if genre == "reinitialiser":
@@ -827,14 +1076,19 @@ class Moteur:
                 log.warning("Historique des tests effacé : tous les scores repartent de zéro")
                 return
             if genre == "complet":
+                debut = time.time()
                 if self._analyse_complete("complet", self.groupes, reprendre=cle != "neuf"):
                     self.base.ecrire("dernier_complet", time.time())
+                    self._bilan_analyse("Analyse complète", debut)
             elif genre == "controle":
                 self._controle_rapide(self.groupes)
             elif genre == "serveurs":
                 bilan = self._comparer_serveurs()
-                # URL changée : analyse complète neuve ; sinon on reprend celle qui avait été interrompue, s'il y en a une
-                if bilan and ((bilan.get("application") or {}).get("changements") or self.analyse_interrompue()):
+                # 1re URL changée (après redémarrage de Tuliprox) : analyse complète neuve ;
+                # sinon on reprend celle qui avait été interrompue, s'il y en a une
+                if bilan and (bilan.get("application") or {}).get("premiere_changee"):
+                    self.demandes.append(("complet", "neuf"))
+                elif bilan and self.analyse_interrompue():
                     self.demandes.append(("complet", None))    # puis analyse complète avec les meilleures URL
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
@@ -847,9 +1101,11 @@ class Moteur:
             if r.serveurs_auto_jours and serveurs.lire_urls(r.serveurs) and \
                     time.time() - (self.base.lire("derniere_comparaison", 0) or 0) > r.serveurs_auto_jours * 86400:
                 self._comparer_serveurs(automatique=True)
+            debut = time.time()
             if self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit):
                 self.base.ecrire("dernier_complet", time.time())
                 self.base.ecrire("nuit_faite", id_nuit)
+                self._bilan_analyse("Analyse de nuit", debut)
             elif time.time() >= fin_nuit:
                 self.base.ecrire("nuit_faite", id_nuit)
             self.appliquer_si_besoin()

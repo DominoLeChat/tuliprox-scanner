@@ -116,7 +116,7 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                     version.maintenant()
                     return self._json({"message": "vérification lancée"})
                 if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser", "recommencer",
-                                 "reinitialiser", "serveurs"):
+                                 "reinitialiser", "serveurs", "lever_pause", "tester_notif"):
                     return self._json({"erreur": "action inconnue"}, 400)
                 self._json({"message": moteur.demander(genre, corps.get("cle"))})
             else:
@@ -144,6 +144,10 @@ def etat(moteur, connexion):
         "analyse_interrompue": None if t and t.genre == "complet" else moteur.analyse_interrompue(),
         "serveurs": _resume_serveurs(moteur),
         "garde": moteur.garde.public(),
+        "urgences": [{"cle": k, **v} for k, v in list(moteur.urgences.items())],
+        "comptes_info": {k: {c: v.get(c) for c in ("ok", "expiration", "statut", "erreur", "ts", "max_connexions")}
+                         for k, v in (moteur.base.lire("comptes_info", {}) or {}).items()},
+        "notifications": moteur.notif.configuree(),
         "dernier_controle": moteur.base.lire("dernier_controle"),
         "nb_chaines": len(moteur.groupes),
         "nb_sources": sum(len(g["membres"]) for g in moteur.groupes),

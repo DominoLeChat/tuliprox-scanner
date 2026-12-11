@@ -1,4 +1,4 @@
-"""Comptes du fournisseur, lus dans le source.yml de Tuliprox (monté en lecture seule)."""
+"""Comptes du fournisseur, lus dans le source.yml de Tuliprox (url simple ou provider://… avec ses URL de secours)."""
 import json
 import logging
 import os
@@ -18,6 +18,7 @@ class Compte:
     utilisateur: str
     mot_de_passe: str
     priorite: int        # 0 = compte principal, utilisé en premier par Tuliprox
+    serveurs: tuple = ()  # url en provider://… : la liste ordonnée des URL de secours (la 1re est `url`)
 
     def url_flux(self, stream_id):
         return f"{self.url.rstrip('/')}/live/{self.utilisateur}/{self.mot_de_passe}/{stream_id}.ts"
@@ -45,15 +46,29 @@ def lire_comptes(source_yml, comptes_json=""):
     else:
         with open(source_yml, encoding="utf-8") as f:
             doc = yaml.safe_load(f) or {}
+        providers = {p.get("name"): [_env(u) for u in p.get("urls") or []] for p in doc.get("provider") or []
+                     if isinstance(p, dict)}
+
+        def compte(entree_nom, nom, url, utilisateur, mot_de_passe, priorite):
+            url = _env(url)
+            serveurs = ()
+            m = re.match(r"^provider://([^/]+)", url or "")
+            if m:
+                serveurs = tuple(providers.get(m.group(1)) or ())
+                if not serveurs:
+                    log.warning("%s : provider %s introuvable dans source.yml", nom, m.group(1))
+                url = serveurs[0] if serveurs else url
+            return Compte(entree_nom, nom, url, utilisateur, mot_de_passe, priorite, serveurs)
+
         for entree in doc.get("inputs") or []:
             nom = entree.get("name")
             if not nom or not entree.get("username"):
                 continue
-            liste = [Compte(nom, nom, _env(entree["url"]), _env(entree["username"]), _env(entree.get("password", "")), 0)]
+            liste = [compte(nom, nom, entree["url"], _env(entree["username"]), _env(entree.get("password", "")), 0)]
             for i, alias in enumerate(entree.get("aliases") or []):
                 if not alias.get("username"):
                     continue
-                liste.append(Compte(nom, alias.get("name") or f"{nom}-{i + 1}", _env(alias.get("url") or entree["url"]),
+                liste.append(compte(nom, alias.get("name") or f"{nom}-{i + 1}", alias.get("url") or entree["url"],
                                     _env(alias["username"]), _env(alias.get("password", "")),
                                     int(alias.get("priority", i + 1))))
             comptes[nom] = liste
