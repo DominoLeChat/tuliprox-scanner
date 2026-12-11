@@ -74,9 +74,10 @@ socket Docker. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JSON :
 
 ### Comparaison des serveurs
 
-Un fournisseur donne souvent plusieurs URL pour un même compte, et elles ne se valent pas. Dans
-**Réglages › Serveurs**, une ligne par compte : identifiant, mot de passe, puis ses URL (le texte envoyé par le
-revendeur peut être collé tel quel). L'URL actuelle de Tuliprox est ajoutée d'office.
+Un fournisseur donne souvent plusieurs URL, interchangeables entre ses comptes, et elles ne se valent pas. Dans
+**Réglages › Serveurs**, collez-les (une par ligne, ou le message du revendeur tel quel). Chaque URL est essayée avec
+chaque compte de Tuliprox (identifiants lus dans `source.yml`) ; celles qui refusent un compte sont écartées pour lui.
+L'URL actuelle de chaque compte est ajoutée d'office.
 
 La comparaison :
 1. teste la connexion de chaque URL (API `player_api.php`) et écarte celles qui ne répondent pas ;
@@ -87,21 +88,32 @@ La comparaison :
 5. modifie l'URL dans `source.yml` (copie dans `/data/sauvegardes`), attend que personne ne regarde, redémarre
    Tuliprox, oublie l'historique des tests (mesuré sur l'ancienne URL) et lance une analyse complète.
 
-Elle se lance à la main (onglet Serveurs) et d'elle-même avant l'analyse de nuit tous les 7 jours (réglable).
+Elle se lance à la main (page d'accueil ou onglet Serveurs) et d'elle-même avant l'analyse de nuit tous les 7 jours (réglable).
 Le redémarrage passe par le socket Docker : quiconque y accède contrôle tout Docker sur la machine, donc gardez
 l'interface sur le réseau local ou protégez-la avec `MOT_DE_PASSE_UI`. Sans socket, le fichier est modifié et le
 scanner demande de redémarrer Tuliprox à la main.
+
+### Reprise de l'analyse
+
+Une analyse complète interrompue (redémarrage du conteneur, mise à jour, bouton Arrêter) reprend là où elle en était,
+tant que la façon de mesurer, la cible, les comptes et leurs serveurs n'ont pas changé, et pendant 3 jours. Après un
+redémarrage, elle reprend d'elle-même ; après « Arrêter », le bouton « Reprendre l'analyse » la relance.
+« Recommencer l'analyse depuis le début » (Réglages › Avancé) repart de zéro en gardant l'historique.
 
 ## Interface
 
 `http://<serveur>:8097`
 
+- **Accueil** : l'état de Tuliprox et l'analyse en cours (avec Arrêter), puis deux cartes : **Chaînes** (chaînes
+  fiables, prochaines analyses, boutons « Analyser toutes les chaînes » ou « Reprendre l'analyse » et « Contrôle
+  rapide ») et **Serveurs** (serveur actuel de chaque compte, dernière comparaison, « Comparer les serveurs »).
 - **Chaînes** : la sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
-- **Réglages** : horaires, durées de mesure, seuils (vitesse minimale, son minimum, seuil de fiabilité, mémoire),
-  secours du même codec, chaînes à tester en premier, application automatique ou non.
+- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs). L'onglet **Avancé** regroupe
+  les actions rares : appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
+  réinitialiser (avec confirmation).
 - **Journal** : les derniers évènements.
 - En haut, la version de l'image et si une mise à jour est disponible (vérifié toutes les 6 h auprès de GitHub).
 

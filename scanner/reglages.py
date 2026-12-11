@@ -30,7 +30,8 @@ DEFINITIONS = [
      "Vérifie que la 1re source de chaque chaîne démarre, sur le compte de secours seulement."),
     ("controle_intervalle_h", 3, 1, 24, "Intervalle du contrôle rapide (h)", None),
     ("analyse_au_demarrage", True, None, None, "Analyse au démarrage du conteneur",
-     "Seulement si la dernière analyse complète date de plus de 24 h."),
+     "Seulement si la dernière analyse complète date de plus de 24 h. Une analyse interrompue par un redémarrage "
+     "reprend toujours là où elle en était, sauf si la mesure, les comptes ou les serveurs ont changé."),
     ("reprise_apres_min", 15, 1, 240, "Reprise après un visionnage (min)",
      "Délai sans spectateur avant de reprendre les tests (zapping, pause pub…)."),
     ("Mesure", None, None, None, None, None),
@@ -61,9 +62,10 @@ DEFINITIONS = [
     ("chaines_prioritaires", "", None, None, "Chaînes testées en premier",
      "Noms séparés par des virgules, ex. : TF1, France 2, Gulli."),
     ("Serveurs", None, None, None, None, None),
-    ("serveurs", "", None, None, "Comptes et URL à comparer",
-     "Un compte par ligne : utilisateur, mot de passe, puis toutes ses URL (principale et secours). "
-     "L'URL actuelle dans Tuliprox est ajoutée d'office."),
+    ("serveurs", "", None, None, "URL du fournisseur",
+     "Une par ligne, ou collez le message du revendeur tel quel. Chaque URL est essayée avec chaque compte de "
+     "Tuliprox (les identifiants sont lus dans source.yml) ; celles qui refusent un compte sont écartées pour lui. "
+     "L'URL actuelle de chaque compte est ajoutée d'office."),
     ("serveurs_chaines", 5, 2, 20, "Chaînes testées au hasard sur chaque URL", None),
     ("serveurs_ecart", 10, 0, 50, "Gain minimum pour changer d'URL (points)",
      "Note moyenne sur 100. Évite de changer pour une différence due au hasard."),

@@ -141,6 +141,8 @@ def etat(moteur, connexion):
         "echeances": moteur.prochaines_echeances(),
         "derniere_application": moteur.derniere_application,
         "dernier_complet": moteur.base.lire("dernier_complet"),
+        "analyse_interrompue": None if t and t.genre == "complet" else moteur.analyse_interrompue(),
+        "serveurs": _resume_serveurs(moteur),
         "dernier_controle": moteur.base.lire("dernier_controle"),
         "nb_chaines": len(moteur.groupes),
         "nb_sources": sum(len(g["membres"]) for g in moteur.groupes),
@@ -149,6 +151,14 @@ def etat(moteur, connexion):
         "comptes": [c.public() for liste in moteur.comptes.values() for c in liste],
         "connexion": connexion_publique(connexion),
     }
+
+
+def _resume_serveurs(moteur):
+    b = moteur.base.lire("serveurs") or {}
+    return {"derniere": b.get("ts"), "comptes": [{"nom": c.get("nom") or c.get("utilisateur"), "decision": c.get("decision"),
+                                                  "actuelle": c.get("actuelle"), "meilleure": c.get("meilleure")}
+                                                 for c in b.get("comptes", [])],
+            "application": b.get("application"), "nb_urls": len(serveurs.lire_urls(moteur.reglages.serveurs))}
 
 
 def chaines(moteur):

@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 
 _OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+METHODE = 2               # à augmenter quand la façon de mesurer change : une analyse interrompue repart alors de zéro
 AVANCE_LECTEUR_S = 3.0     # avance avec laquelle Tuliprox lance le lecteur (shared_burst_secs)
 RELANCE_LECTEUR_S = 2.0    # un lecteur qui a gelé repart quand il a de nouveau 2 s d'avance
 FENETRE_VITESSE_S = 15.0   # comme slow_source_secs de Tuliprox

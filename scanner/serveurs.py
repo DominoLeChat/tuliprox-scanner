@@ -29,33 +29,21 @@ def normaliser(url):
     return url
 
 
-def lire_liste(texte):
-    """« utilisateur motdepasse url1 url2… », un compte par ligne (virgules, « || » et « = » tolérés)."""
-    comptes = []
-    for ligne in (texte or "").splitlines():
-        ligne = ligne.split("#", 1)[0].strip()
-        if not ligne:
+_URL = re.compile(r"^(https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(/\S*)?$", re.I)
+
+
+def lire_urls(texte):
+    """Toutes les URL du texte (une par ligne, ou le message du revendeur collé tel quel), sans doublon.
+    Seuls le protocole, l'hôte et le port sont gardés."""
+    urls = []
+    for mot in re.split(r"[\s|,;]+", texte or ""):
+        m = _URL.match(mot.strip("()[]<>\"'"))
+        if not m:
             continue
-        mots = [m for m in re.split(r"[\s,;|]+", ligne) if m]
-        urls = [normaliser(m) for m in mots if re.match(r"^(https?://|[\w-]+\.[\w.-]+)", m) and "." in m]
-        etiquettes = {"username", "user", "utilisateur", "password", "pass", "mdp", "account", "compte", "url", "host",
-                      "remark", "api", "xc", "=", "-", "main", "alternative"}
-        autres = [m for m in mots if normaliser(m) not in urls and m.lower().rstrip(":=") not in etiquettes
-                  and not m.endswith(("=", ":"))]
-        if not urls:
-            continue
-        # texte du revendeur : « Username = x || Password = y » (ou « Account: x Password: y »)
-        u = (re.search(r"\b(?:username|user|utilisateur)\s*[:=]\s*([^\s|,;]+)", ligne, re.I)
-             or re.search(r"\b(?:account|compte)\s*[:=]\s*([^\s|,;]+)", ligne, re.I))
-        p = re.search(r"\b(?:password|pass|mdp|mot de passe)\s*[:=]\s*([^\s|,;]+)", ligne, re.I)
-        if u and p:
-            utilisateur, mot_de_passe = u.group(1), p.group(1)
-        elif len(autres) >= 2:
-            utilisateur, mot_de_passe = autres[0], autres[1]
-        else:
-            continue
-        comptes.append({"utilisateur": utilisateur, "mot_de_passe": mot_de_passe, "urls": list(dict.fromkeys(urls))})
-    return comptes
+        u = (m.group(1) or "http://").lower() + m.group(2).lower() + (m.group(3) or "")
+        if u not in urls:
+            urls.append(u)
+    return urls
 
 
 # -- connexion et latence ---------------------------------------------------------------------------------------
@@ -69,6 +57,8 @@ def connexion(url, utilisateur, mot_de_passe, delai=12):
             corps = rep.read(200_000)
         ms = round((time.monotonic() - t0) * 1000)
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 513):
+            return {"ok": False, "refuse": True, "erreur": f"compte refusé par ce serveur (HTTP {e.code})"}
         return {"ok": False, "erreur": f"HTTP {e.code}"}
     except (urllib.error.URLError, OSError) as e:
         return {"ok": False, "erreur": f"injoignable ({getattr(e, 'reason', e)})"}

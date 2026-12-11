@@ -18,6 +18,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--fond); color: var(--texte); }
   header { padding: 16px 20px 0; max-width: 1200px; margin: 0 auto; }
   main { padding: 0 20px 40px; max-width: 1200px; margin: 0 auto; }
@@ -63,6 +64,21 @@
   dialog { border: 1px solid var(--ligne); border-radius: 10px; background: var(--carte); color: var(--texte); max-width: 900px; width: 95vw; }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   .message { margin-top: 8px; min-height: 1.2em; }
+  .deux { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+  .deux .carte { margin-bottom: 0; display: flex; flex-direction: column; }
+  .deux .carte .boutons { margin-top: auto; padding-top: 12px; }
+  h3 { font-size: 15px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .gros { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .infos { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin-top: 8px; font-size: 13px; }
+  .infos dt { color: var(--doux); } .infos dd { margin: 0; }
+  .sous-nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sous-nav a { padding: 4px 12px; border-radius: 999px; border: 1px solid var(--ligne); cursor: pointer; color: var(--doux); }
+  .sous-nav a.actif { background: var(--accent-fond); color: var(--accent); border-color: transparent; font-weight: 600; }
+  .action-av { display: grid; grid-template-columns: 260px 1fr; gap: 6px 16px; padding: 10px 0; border-bottom: 1px solid var(--ligne); align-items: center; }
+  button.danger { color: var(--ko); border-color: var(--ko); }
+  .barre-enreg { position: sticky; bottom: 0; background: var(--carte); padding: 10px 0 2px; border-top: 1px solid var(--ligne); margin-top: 8px; display: flex; gap: 12px; align-items: center; }
+  .section-titre { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
+  @media (max-width: 700px) { .action-av { grid-template-columns: 1fr; } }
   @media (max-width: 700px) { .reglage { grid-template-columns: 1fr; } .reglage .aide { grid-column: 1; } .cache-mobile { display: none; } }
 </style>
 </head>
@@ -73,6 +89,10 @@
 </header>
 <main>
   <section class="carte" id="etat">Chargement…</section>
+  <div class="deux" style="margin-bottom:14px">
+    <section class="carte" id="carte-chaines"></section>
+    <section class="carte" id="carte-serveurs"></section>
+  </div>
   <nav>
     <a data-onglet="chaines" class="actif">Chaînes</a>
     <a data-onglet="serveurs">Serveurs</a>
@@ -95,19 +115,30 @@
   </section>
 
   <section id="onglet-reglages" hidden>
-    <div class="carte">
-      <form id="form-reglages"></form>
-      <div class="boutons"><button class="principal" id="enregistrer">Enregistrer</button></div>
-      <div class="message" id="msg-reglages"></div>
+    <div class="outils">
+      <input type="search" id="recherche-reglages" placeholder="Rechercher un réglage…">
     </div>
-    <div class="carte doux petit-texte" id="connexion"></div>
+    <div class="sous-nav" id="sections"></div>
+    <div class="carte">
+      <form id="form-reglages" onsubmit="return false"></form>
+      <div id="avance" hidden>
+        <div class="action-av"><div><b>Appliquer l'ordre maintenant</b><div class="doux petit-texte">Envoie tout de suite le classement à Tuliprox (normalement automatique).</div></div><div><button onclick="action('appliquer')">Appliquer</button></div></div>
+        <div class="action-av"><div><b>Recharger la liste des chaînes</b><div class="doux petit-texte">Après un changement de chaînes ou de groupes dans Tuliprox (sinon toutes les 30 min).</div></div><div><button onclick="action('actualiser')">Recharger</button></div></div>
+        <div class="action-av"><div><b>Recommencer l'analyse depuis le début</b><div class="doux petit-texte">Abandonne l'analyse en cours ou interrompue et reteste toutes les sources. L'historique est gardé.</div></div><div><button onclick="recommencer()">Recommencer</button></div></div>
+        <div class="action-av"><div><b>Tout réinitialiser</b><div class="doux petit-texte">Efface l'historique des tests et des pannes, puis relance une analyse complète. Les réglages sont gardés.</div></div><div><button class="danger" onclick="reinitialiser()">Tout réinitialiser…</button></div></div>
+        <div class="action-av"><div><b>Connexion</b><div class="doux petit-texte">Variables d'environnement du conteneur.</div></div><div class="doux petit-texte" id="connexion"></div></div>
+      </div>
+      <div class="barre-enreg" id="barre-enreg"><button class="principal" id="enregistrer">Enregistrer</button><span class="message" id="msg-reglages" style="margin:0"></span></div>
+      <div class="message doux" id="msg-avance"></div>
+    </div>
   </section>
 
   <section id="onglet-serveurs" hidden>
     <div class="carte">
       <p>Compare les URL de chaque compte : connexion, temps de réponse, puis quelques chaînes au hasard sur chacune.
       La meilleure URL remplace l'actuelle dans Tuliprox si elle est nettement meilleure, puis une analyse complète
-      est lancée. Les comptes et URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a>.</p>
+      est lancée. Les URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a> ; les comptes sont ceux
+      de Tuliprox.</p>
       <div id="serveurs-prerequis" class="petit-texte"></div>
       <div class="boutons"><button class="principal" onclick="action('serveurs')">Comparer les serveurs maintenant</button></div>
       <div class="message doux" id="msg-serveurs"></div>
@@ -162,51 +193,74 @@ function son(i) {
   return `${esc(i.acodec.toUpperCase())}${i.aprofil ? " " + esc(i.aprofil) : ""} ${i.akbps || "?"} kb/s`;
 }
 
+function hote(u) { return String(u || "").replace(/^https?:\/\//, ""); }
+
 async function rafraichirEtat() {
   let e;
   try { e = await api("/api/etat"); } catch { $("#etat").innerHTML = '<span class="pastille p-ko">Scanner injoignable</span>'; return; }
-  const t = e.travail, tp = e.tuliprox;
+  const t = e.travail, tp = e.tuliprox, ai = e.analyse_interrompue;
   let statut;
   if (!tp.ok) statut = `<span class="pastille p-ko">Tuliprox : ${esc(tp.erreur || "injoignable")}</span>`;
   else if (tp.spectateurs > 0) statut = `<span class="pastille p-moyen">${tp.spectateurs} visionnage(s) en cours : tests en pause</span>`;
   else statut = `<span class="pastille p-ok">Tuliprox OK · personne ne regarde</span>`;
-  let travail = '<div class="doux" style="margin-top:8px">Aucune analyse en cours.</div>';
+  let travail;
   if (t) {
     const p = t.total ? Math.round(100 * t.fait / t.total) : 0;
     const cours = t.en_cours.map((c) => `${esc(c.source)} <span class="doux">(${esc(c.compte)})</span>`).join(" · ");
-    travail = `<div style="margin-top:10px"><b>${esc(t.libelle)}</b> — ${t.fait}/${t.total}
-      ${t.attente ? ` · <span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
+    travail = `<div style="margin-top:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <b>${esc(t.libelle)}</b><span class="n">${t.fait}/${t.total} · ${p} %</span>
+        ${t.attente ? `<span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
+        <button class="petit" onclick="action('stop')" style="margin-left:auto">Arrêter</button></div>
       <div class="barre"><div style="width:${p}%"></div></div>
-      <div class="doux petit-texte">${cours ? "En test : " + cours : ""}</div></div>`;
+      <div class="doux petit-texte">${cours ? "En test : " + cours : "&nbsp;"}</div>`;
     if (DERNIER_FAIT !== null && t.fait !== DERNIER_FAIT) chargerChaines();
     DERNIER_FAIT = t.fait;
-  } else if (DERNIER_FAIT !== null) { DERNIER_FAIT = null; chargerChaines(); }
-  const app = e.derniere_application;
-  const ec = e.echeances;
-  $("#etat").innerHTML = `${statut}
-    ${travail}
-    ${e.file.length ? `<div class="doux petit-texte">Ensuite : ${e.file.map((f) => esc(f.genre === "chaine" ? "chaîne " + f.cle : f.genre)).join(", ")}</div>` : ""}
-    <div class="grille" style="margin-top:12px">
-      <div class="stat"><div class="val">${e.chaines_sures}/${e.nb_chaines}</div><div class="lib">chaînes avec une 1re source fiable</div></div>
-      <div class="stat"><div class="val">${e.tests_24h.tests}</div><div class="lib">tests sur 24 h (${e.tests_24h.parfaits} parfaits)</div></div>
-      <div class="stat"><div class="val">${quand(e.dernier_complet)}</div><div class="lib">dernière analyse complète</div></div>
-      <div class="stat"><div class="val">${ec.nuit_en_cours ? "en cours" : ec.nuit ? quand(ec.nuit) : "désactivée"}</div><div class="lib">analyse de nuit</div></div>
-      <div class="stat"><div class="val">${ec.controle ? quand(ec.controle) : "désactivé"}</div><div class="lib">prochain contrôle rapide</div></div>
-      <div class="stat"><div class="val">${app ? quand(app.ts) : "jamais"}</div><div class="lib">${app ? esc(app.message) : "ordre envoyé à Tuliprox"}</div></div>
-    </div>
+  } else {
+    if (DERNIER_FAIT !== null) { DERNIER_FAIT = null; chargerChaines(); }
+    travail = ai ? `<div style="margin-top:8px">Analyse complète ${ai.arretee ? "arrêtée" : "interrompue"} à <b>${ai.faits}/${ai.total}</b>
+        <span class="doux">(commencée ${quand(ai.debut)})</span> : « Reprendre l'analyse » continue là où elle en était.</div>`
+      : '<div class="doux" style="margin-top:8px">Aucune analyse en cours.</div>';
+  }
+  const file = e.file.length ? `<div class="doux petit-texte">Ensuite : ${e.file.map((f) => esc(
+    f.genre === "chaine" ? "chaîne " + f.cle : {complet: "analyse complète", controle: "contrôle rapide", serveurs: "comparaison des serveurs",
+      reinitialiser: "réinitialisation"}[f.genre] || f.genre)).join(", ")}</div>` : "";
+  $("#etat").innerHTML = `${statut}${travail}${file}<div class="message doux" id="msg-action"></div>`;
+
+  const ec = e.echeances, app = e.derniere_application;
+  const occupe = t && t.genre === "complet";
+  $("#carte-chaines").innerHTML = `<h3>Chaînes <span class="doux petit-texte" style="font-weight:normal">${e.nb_chaines} chaînes · ${e.nb_sources} sources</span></h3>
+    <div><span class="gros">${e.chaines_sures}/${e.nb_chaines}</span> <span class="doux">avec une 1re source fiable</span></div>
+    <dl class="infos">
+      <dt>Dernière analyse complète</dt><dd>${quand(e.dernier_complet)}</dd>
+      <dt>Analyse de nuit</dt><dd>${ec.nuit_en_cours ? "en cours" : ec.nuit ? quand(ec.nuit) : "désactivée"}</dd>
+      <dt>Contrôle rapide</dt><dd>${ec.controle ? quand(ec.controle) : "désactivé"}</dd>
+      <dt>Tests sur 24 h</dt><dd>${e.tests_24h.tests} (${e.tests_24h.parfaits} parfaits)</dd>
+      <dt>Ordre dans Tuliprox</dt><dd>${app ? quand(app.ts) + ' <span class="doux">' + esc(app.message) + "</span>" : "jamais envoyé"}</dd>
+    </dl>
     <div class="boutons">
-      <button class="principal" onclick="action('complet')">Analyse complète maintenant</button>
-      <button onclick="action('controle')">Contrôle rapide</button>
-      <button onclick="action('appliquer')">Appliquer l'ordre dans Tuliprox</button>
-      <button onclick="action('actualiser')">Recharger la liste des chaînes</button>
-      ${t ? '<button onclick="action(\'recommencer\')">Recommencer depuis le début</button>' : ""}
-      ${t ? '<button onclick="action(\'stop\')">Arrêter</button>' : ""}
-      <button onclick="reinitialiser()">Tout réinitialiser…</button>
-    </div>
-    <div class="message doux" id="msg-action"></div>`;
+      ${occupe ? "" : ai ? `<button class="principal" onclick="action('complet')">Reprendre l'analyse (${ai.faits}/${ai.total})</button>`
+        : `<button class="principal" onclick="action('complet')">Analyser toutes les chaînes</button>`}
+      <button onclick="action('controle')" title="Vérifie seulement que la 1re source de chaque chaîne démarre">Contrôle rapide</button>
+    </div>`;
+
+  const sv = e.serveurs;
+  const comptes = e.comptes.map((c) => {
+    const r = sv.comptes.find((x) => x.nom === c.nom);
+    return `<dt>${esc(c.nom)}</dt><dd>${esc(hote(c.serveur))}${r && r.decision ? '<div class="doux petit-texte">' + esc(r.decision) + "</div>" : ""}</dd>`;
+  }).join("");
+  $("#carte-serveurs").innerHTML = `<h3>Serveurs <span class="doux petit-texte" style="font-weight:normal">${sv.nb_urls} URL à comparer</span></h3>
+    <div class="doux">${sv.derniere ? "Dernière comparaison " + quand(sv.derniere) : "Jamais comparés."}</div>
+    ${sv.application ? `<div style="margin-top:6px"><span class="pastille ${sv.application.ok ? "p-ok" : "p-moyen"}">${esc(sv.application.message)}</span></div>` : ""}
+    <dl class="infos">${comptes || "<dt>aucun compte</dt><dd>vérifiez source.yml</dd>"}</dl>
+    <div class="boutons">
+      ${sv.nb_urls ? `<button class="principal" onclick="action('serveurs')" ${t && t.genre === "serveurs" ? "disabled" : ""}>Comparer les serveurs</button>`
+        : `<button onclick="ouvrirReglages('Serveurs')">Ajouter les URL du fournisseur</button>`}
+      <button onclick="ouvrirOnglet('serveurs')">Détail</button>
+    </div>`;
+
   afficherVersion(e.version);
-  $("#sous").textContent = `Cible ${tp.cible} · ${e.nb_sources} sources · comptes : ${e.comptes.map((c) => c.nom).join(", ") || "aucun (source.yml ?)"}`;
-  $("#connexion").innerHTML = "Connexion : " + Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(" · ");
+  $("#sous").textContent = `Cible ${tp.cible} · comptes : ${e.comptes.map((c) => c.nom).join(", ") || "aucun (source.yml ?)"}`;
+  $("#connexion").innerHTML = Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join("<br>");
 }
 
 function afficherVersion(v) {
@@ -226,11 +280,15 @@ async function reinitialiser() {
   if (!confirm("Effacer tout l'historique des tests et des pannes, puis relancer une analyse complète depuis le début ?\n\nLes réglages sont gardés. L'ordre actuel reste dans Tuliprox jusqu'aux nouveaux résultats.")) return;
   action("reinitialiser");
 }
+async function recommencer() {
+  if (!confirm("Abandonner l'analyse en cours (ou interrompue) et retester toutes les sources depuis le début ?")) return;
+  action("recommencer");
+}
 
 async function action(nom, cle) {
   const r = await api("/api/action", {action: nom, cle});
-  const m = $("#msg-action"); if (m) m.textContent = r.message || r.erreur || "";
-  if (nom === "serveurs") $("#msg-serveurs").textContent = r.message || r.erreur || "";
+  const texte = r.message || r.erreur || "";
+  for (const id of ["#msg-action", "#msg-avance", "#msg-serveurs"]) { const m = $(id); if (m) m.textContent = texte; }
   setTimeout(rafraichirEtat, 500);
 }
 
@@ -291,30 +349,54 @@ async function historique(entree, id, titre) {
   $("#fenetre").showModal();
 }
 
+let REGLAGES = null, SECTION = "Planning";
 async function chargerReglages() {
-  const r = await api("/api/reglages");
-  let html = "", section = null;
-  for (const d of r.definitions) {
-    if (d.section !== section) { section = d.section; html += `<h2>${esc(section)}</h2>`; }
-    const v = r.valeurs[d.nom];
-    let champ;
-    if (d.type === "bool") champ = `<input type="checkbox" name="${d.nom}" ${v ? "checked" : ""}>`;
-    else if (d.type === "heure") champ = `<input type="time" name="${d.nom}" value="${esc(v)}">`;
-    else if (d.type === "lignes") champ = `<textarea name="${d.nom}" rows="5" spellcheck="false" style="width:100%;font:12px ui-monospace,Menlo,Consolas,monospace"
-      placeholder="utilisateur motdepasse http://url-principale http://url-secours-1 http://url-secours-2">${esc(v)}</textarea>`;
-    else if (d.type === "texte") champ = `<input type="text" name="${d.nom}" value="${esc(v)}" style="width:100%">`;
-    else champ = `<input type="number" name="${d.nom}" value="${v}" min="${d.min}" max="${d.max}" step="${d.type === "float" ? "0.05" : "1"}">
-      <span class="doux petit-texte">défaut ${d.defaut}</span>`;
-    html += `<div class="reglage"><label>${esc(d.libelle)}</label><div>${champ}</div>${d.aide ? `<div class="aide">${esc(d.aide)}</div>` : ""}</div>`;
-  }
-  $("#form-reglages").innerHTML = html;
+  REGLAGES = await api("/api/reglages");
+  afficherReglages();
 }
+function champReglage(d, v) {
+  if (d.type === "bool") return `<input type="checkbox" name="${d.nom}" ${v ? "checked" : ""}>`;
+  if (d.type === "heure") return `<input type="time" name="${d.nom}" value="${esc(v)}">`;
+  if (d.type === "lignes") return `<textarea name="${d.nom}" rows="8" spellcheck="false" style="width:100%;font:12px ui-monospace,Menlo,Consolas,monospace"
+      placeholder="http://url-principale&#10;http://url-secours-1&#10;… ou le message du revendeur collé tel quel">${esc(v)}</textarea>`;
+  if (d.type === "texte") return `<input type="text" name="${d.nom}" value="${esc(v)}" style="width:100%">`;
+  return `<input type="number" name="${d.nom}" value="${v}" min="${d.min}" max="${d.max}" step="${d.type === "float" ? "0.05" : "1"}">
+      <span class="doux petit-texte">défaut ${d.defaut}</span>`;
+}
+function afficherReglages() {
+  if (!REGLAGES) return;
+  // garder ce qui a été tapé et pas encore enregistré
+  document.querySelectorAll("#form-reglages input, #form-reglages textarea").forEach((i) =>
+    REGLAGES.valeurs[i.name] = i.type === "checkbox" ? i.checked : i.type === "number" ? Number(i.value) : i.value);
+  const q = $("#recherche-reglages").value.toLowerCase().trim();
+  const sections = [...new Set(REGLAGES.definitions.map((d) => d.section))];
+  $("#sections").innerHTML = [...sections, "Avancé"].map((n) =>
+    `<a class="${!q && n === SECTION ? "actif" : ""}" data-section="${esc(n)}">${esc(n)}</a>`).join("");
+  document.querySelectorAll("#sections a").forEach((a) => a.onclick = () => {
+    $("#recherche-reglages").value = ""; SECTION = a.dataset.section; afficherReglages(); });
+  const avance = !q && SECTION === "Avancé";
+  $("#avance").hidden = !avance;
+  let html = "", section = null, vus = 0;
+  for (const d of REGLAGES.definitions) {
+    const texte = `${d.section} ${d.libelle} ${d.aide || ""} ${d.nom}`.toLowerCase();
+    const visible = q ? q.split(/\s+/).every((m) => texte.includes(m)) : d.section === SECTION && !avance;
+    const bloc = `<div class="reglage"><label for="r-${d.nom}">${esc(d.libelle)}</label><div>${champReglage(d, REGLAGES.valeurs[d.nom])}</div>${d.aide ? `<div class="aide">${esc(d.aide)}</div>` : ""}</div>`;
+    if (!visible) { html += `<div hidden>${bloc}</div>`; continue; }
+    if (q && d.section !== section) { section = d.section; html += `<div class="section-titre">${esc(section)}</div>`; }
+    html += bloc; vus++;
+  }
+  if (q && !vus) html += '<div class="doux">Aucun réglage ne correspond.</div>';
+  $("#form-reglages").innerHTML = html;
+  $("#barre-enreg").hidden = avance;
+}
+function ouvrirOnglet(nom) { document.querySelector(`nav a[data-onglet="${nom}"]`).click(); }
+function ouvrirReglages(section) { SECTION = section; $("#recherche-reglages").value = ""; ouvrirOnglet("reglages"); }
 $("#enregistrer").onclick = async () => {
   const valeurs = {};
   document.querySelectorAll("#form-reglages input, #form-reglages textarea").forEach((i) => valeurs[i.name] = i.type === "checkbox" ? i.checked : i.value);
   const r = await api("/api/reglages", valeurs);
   $("#msg-reglages").innerHTML = r.ok ? '<span class="pastille p-ok">Enregistré</span>' : `<span class="pastille p-ko">${esc(r.erreurs.join(" · "))}</span>`;
-  if (r.ok) chargerChaines();
+  if (r.ok) { chargerChaines(); REGLAGES = null; chargerReglages(); rafraichirEtat(); }
 };
 
 async function chargerServeurs() {
@@ -324,9 +406,9 @@ async function chargerServeurs() {
     : '<span class="pastille p-moyen">source.yml en lecture seule : retirez « :ro » du volume pour le changement automatique</span>');
   pre.push(r.docker ? `<span class="pastille p-ok">redémarrage de « ${esc(r.conteneur)} » possible</span>`
     : '<span class="pastille p-moyen">socket Docker non monté : Tuliprox sera à redémarrer à la main</span>');
-  if (!r.comptes.length) pre.push('<span class="pastille p-ko">aucun compte dans Réglages › Serveurs</span>');
+  if (r.comptes.length && r.comptes.every((c) => c.urls.length < 2)) pre.push('<span class="pastille p-moyen">aucune URL à comparer : ajoutez-les dans Réglages › Serveurs</span>');
   $("#serveurs-prerequis").innerHTML = pre.join(" ") + (r.comptes.length ? "<br>" + r.comptes.map((c) =>
-    `<b>${esc(c.nom || c.utilisateur)}</b> : ${c.urls.map((u) => esc(u) + (u === c.actuelle ? " (actuelle)" : "")).join(" · ")}`).join("<br>") : "");
+    `<b>${esc(c.nom || c.utilisateur)}</b> : actuellement ${esc(hote(c.actuelle))}, ${c.urls.length - 1} autre(s) URL à essayer`).join("<br>") : "");
   const b = r.bilan;
   if (!b) { $("#serveurs-bilan").innerHTML = '<div class="carte doux">Pas encore de comparaison.</div>'; return; }
   let html = `<div class="carte"><div class="doux petit-texte">Comparaison du ${new Date(b.ts * 1000).toLocaleString("fr-FR")}
@@ -362,12 +444,13 @@ async function chargerJournal() {
 document.querySelectorAll("nav a").forEach((a) => a.onclick = () => {
   document.querySelectorAll("nav a").forEach((x) => x.classList.toggle("actif", x === a));
   for (const o of ["chaines", "serveurs", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
-  if (a.dataset.onglet === "reglages") chargerReglages();
+  if (a.dataset.onglet === "reglages") REGLAGES ? afficherReglages() : chargerReglages();
   if (a.dataset.onglet === "serveurs") chargerServeurs();
   if (a.dataset.onglet === "journal") chargerJournal();
 });
 $("#recherche").oninput = afficherChaines;
-$("#vers-reglages").onclick = (ev) => { ev.preventDefault(); document.querySelector('nav a[data-onglet="reglages"]').click(); };
+$("#vers-reglages").onclick = (ev) => { ev.preventDefault(); ouvrirReglages("Serveurs"); };
+$("#recherche-reglages").oninput = afficherReglages;
 $("#problemes").onchange = afficherChaines;
 
 rafraichirEtat(); chargerChaines();

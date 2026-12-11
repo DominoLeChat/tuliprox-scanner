@@ -4,17 +4,13 @@ from scanner import serveurs
 
 
 class TestServeurs(unittest.TestCase):
-    def test_lire_liste_texte_revendeur(self):
+    def test_lire_urls_texte_revendeur(self):
         texte = ("Account: Xtream Code (XC) API = http://a.example || Username = util1 || Password = mdp1 || "
-                 "Alternative URL 1 = http://b.example/ || Alternative URL 2 = http://a.example\n"
-                 "util2 mdp2 https://c.example:8080\n"
-                 "Account: util3 Password: mdp3 Remark: host: https://d.example")
-        comptes = serveurs.lire_liste(texte)
-        self.assertEqual([c["utilisateur"] for c in comptes], ["util1", "util2", "util3"])
-        self.assertEqual(comptes[2]["mot_de_passe"], "mdp3")
-        self.assertEqual(comptes[0]["mot_de_passe"], "mdp1")
-        self.assertEqual(comptes[0]["urls"], ["http://a.example", "http://b.example"])
-        self.assertEqual(comptes[1]["urls"], ["https://c.example:8080"])
+                 "Alternative URL 1 = http://B.example/ || Alternative URL 2 = http://a.example\n"
+                 "c.example:8080\n"
+                 "Remark: host: https://d.example/live — these URLs work.")
+        self.assertEqual(serveurs.lire_urls(texte),
+                         ["http://a.example", "http://b.example", "http://c.example:8080", "https://d.example"])
 
     def test_remplacer_url_bloc_et_flux(self):
         texte = ("inputs:\n  - name: e\n    url: http://ancienne\n    username: util1\n    password: x\n"

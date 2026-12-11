@@ -6,7 +6,7 @@ import threading
 import time
 import urllib.request
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 COMMIT = os.environ.get("APP_COMMIT", "")[:7] or "dev"
 DATE = os.environ.get("APP_DATE", "")
 DEPOT = os.environ.get("APP_DEPOT", "DominoLeChat/tuliprox-scanner")

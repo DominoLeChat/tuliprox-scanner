@@ -2,6 +2,7 @@
 import collections
 import copy
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ import time
 
 from . import classement, serveurs
 from .fournisseur import Compte, lire_comptes
-from .mesure import Mesure, mesurer, note_lente, noter
+from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
 from .tuliprox import ErreurTuliprox
 
@@ -24,7 +25,8 @@ PAUSE_ENTRE_TESTS_S = 2.0     # le fournisseur libère la connexion
 NOTE_APRES_2E_ESSAI = 0.9     # Tuliprox réessaie aussi : le spectateur attend juste quelques secondes de plus
 ENVOI_PENDANT_ANALYSE_S = 120  # pendant une analyse, l'ordre est envoyé à Tuliprox au plus toutes les 2 min
 REFRAICHIR_GROUPES_S = 1800
-DELAI_MIN_ENTRE_NUITS_H = 12  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
+DELAI_MIN_ENTRE_NUITS_H = 12
+REPRISE_MAX_J = 3             # une analyse interrompue depuis plus longtemps repart de zéro  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
 
 
 class Travail:
@@ -258,13 +260,49 @@ class Moteur:
             self._derniers_complets = (time.time(), {(e, s): ts for e, s, ts in lignes})
         return self._derniers_complets[1].get(cle)
 
-    def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None):
+    def empreinte(self):
+        """Ce qui, s'il change, rend les tests d'une analyse interrompue inutilisables : la façon de mesurer, la cible,
+        les comptes et leurs serveurs."""
+        comptes = sorted((c.entree, c.utilisateur, serveurs.normaliser(c.url)) for l in self.comptes.values() for c in l)
+        return hashlib.sha1(json.dumps([METHODE, self.cx.cible, comptes]).encode()).hexdigest()[:12]
+
+    def analyse_interrompue(self):
+        """L'analyse complète laissée en plan (redémarrage, arrêt…) si elle peut reprendre, sinon None."""
+        en_cours = self.base.lire("analyse_en_cours")
+        if not en_cours or en_cours.get("empreinte") != self.empreinte() or \
+                time.time() - en_cours.get("debut", 0) > REPRISE_MAX_J * 86400:
+            return None
+        membres = self._membres_ordonnes(self.groupes, False)
+        faits = sum(1 for mb in membres if (self._dernier_test_complet((mb["entree"], mb["stream_id"])) or 0)
+                    >= en_cours["debut"])
+        return dict(en_cours, faits=faits, total=len(membres))
+
+    def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False):
         membres = self._membres_ordonnes(groupes, nuit)
         libelle = {"nuit": "Analyse de nuit", "complet": "Analyse complète", "chaine": f"Analyse de {groupes[0]['nom']}"
                    if groupes else "Analyse"}[genre_travail]
-        travail = Travail(genre_travail, libelle, len(membres))
+        total, deja = len(membres), 0
+        if genre_travail == "complet":
+            en_cours, precedente = self.analyse_interrompue() if reprendre else None, self.base.lire("analyse_en_cours")
+            if en_cours:
+                self._derniers_complets = (0, {})
+                membres = [mb for mb in membres if (self._dernier_test_complet((mb["entree"], mb["stream_id"])) or 0)
+                           < en_cours["debut"]]
+                deja = total - len(membres)
+                self.base.ecrire("analyse_en_cours", dict(en_cours, arretee=False, faits=None, total=None))
+                log.info("Reprise de l'analyse complète du %s : %d/%d sources déjà faites",
+                         dt.datetime.fromtimestamp(en_cours["debut"]).strftime("%d/%m %H:%M"), deja, total)
+            else:
+                if reprendre and precedente:
+                    log.info("Analyse précédente non reprise (mesure, comptes ou serveurs changés, ou trop ancienne)")
+                self.base.ecrire("analyse_en_cours", {"empreinte": self.empreinte(), "debut": time.time(),
+                                                      "arretee": False})
+        travail = Travail(genre_travail, libelle, total)
+        travail.fait = deja
         if not membres:
             log.info("%s : rien à tester", libelle)
+            if genre_travail == "complet":
+                self.base.ecrire("analyse_en_cours", None)
             return True
         par_entree = collections.defaultdict(collections.deque)
         for mb in membres:
@@ -321,6 +359,12 @@ class Moteur:
         termine = travail.fait >= travail.total
         with self._verrou:
             self.travail = None
+        if genre_travail == "complet":
+            en_cours = self.base.lire("analyse_en_cours")
+            if termine:
+                self.base.ecrire("analyse_en_cours", None)
+            elif en_cours and travail.stop.is_set():
+                self.base.ecrire("analyse_en_cours", dict(en_cours, arretee=True))   # pas de reprise automatique
         log.info("%s %s : %d/%d sources testées", libelle, "terminée" if termine else "arrêtée", travail.fait,
                  travail.total)
         return termine
@@ -377,17 +421,19 @@ class Moteur:
 
     # == comparaison des serveurs (URL) de chaque compte ========================================================
     def _comptes_a_comparer(self):
-        """Comptes de la liste des réglages, complétés par leur URL actuelle dans Tuliprox."""
-        connus = {c.utilisateur: c for liste in self.comptes.values() for c in liste}
-        sortie = []
-        for c in serveurs.lire_liste(self.reglages.serveurs):
-            tp = connus.get(c["utilisateur"])
-            urls = list(c["urls"])
-            actuelle = serveurs.normaliser(tp.url) if tp else None
-            if actuelle and actuelle not in urls:
-                urls.insert(0, actuelle)
-            sortie.append(dict(c, urls=urls, actuelle=actuelle, nom=tp.nom if tp else None,
-                               entree=tp.entree if tp else None))
+        """Chaque compte de Tuliprox, avec son URL actuelle puis toutes les URL des réglages : les serveurs d'un même
+        fournisseur sont souvent interchangeables, ceux qui refusent un compte sont écartés pour lui."""
+        liste = serveurs.lire_urls(self.reglages.serveurs)
+        sortie, vus = [], set()
+        for comptes in self.comptes.values():
+            for c in comptes:
+                if c.utilisateur in vus:
+                    continue
+                vus.add(c.utilisateur)
+                actuelle = serveurs.normaliser(c.url)
+                urls = [actuelle] + [u for u in liste if u != actuelle]
+                sortie.append({"utilisateur": c.utilisateur, "mot_de_passe": c.mot_de_passe, "urls": urls,
+                               "actuelle": actuelle, "nom": c.nom, "entree": c.entree})
         return sortie
 
     def _comparer_serveurs(self, automatique=False):
@@ -424,9 +470,9 @@ class Moteur:
                 ligne = {"url": url, "connexion": info, "tests": []}
                 if info.get("ok"):
                     ligne["latence_ms"] = serveurs.latence(url, c["utilisateur"], c["mot_de_passe"])
-                    log.info("%s sur %s : connexion OK, %s ms", c["utilisateur"], url, ligne["latence_ms"])
+                    log.info("%s sur %s : connexion OK, %s ms", c["nom"], url, ligne["latence_ms"])
                 else:
-                    log.warning("%s sur %s : %s", c["utilisateur"], url, info.get("erreur"))
+                    (log.info if info.get("refuse") else log.warning)("%s sur %s : %s", c["nom"], url, info.get("erreur"))
                     travail.fait += len(sources)
                 res["urls"].append(ligne)
                 travail.fait += 1
@@ -507,6 +553,10 @@ class Moteur:
                  "application": None}
         if changements:
             bilan["application"] = self._appliquer_serveurs(changements, auto=r.serveurs_appliquer)
+            if (bilan["application"] or {}).get("changements"):
+                for res in resultats:
+                    if res["utilisateur"] in changements:
+                        res["decision"] = res["decision"].replace("changer pour", "passé sur", 1)
         self.base.ecrire("serveurs", bilan)
         self.base.ecrire("derniere_comparaison", time.time())
         return bilan
@@ -719,7 +769,7 @@ class Moteur:
                 t.stop.set()
             if genre == "reinitialiser":
                 self.demandes.append(("reinitialiser", None))
-            self.demandes.append(("complet", None))
+            self.demandes.append(("complet", "neuf"))
             log.info("%s demandée", "Réinitialisation" if genre == "reinitialiser" else "Nouvelle analyse depuis le début")
             return ("historique effacé, nouvelle analyse complète lancée" if genre == "reinitialiser"
                     else "l'analyse repart depuis le début")
@@ -727,8 +777,8 @@ class Moteur:
             return self.appliquer()["message"]
         if genre == "actualiser":
             return "liste rechargée" if self.charger_groupes() else self.groupes_erreur
-        if genre == "serveurs" and not serveurs.lire_liste(self.reglages.serveurs):
-            return "ajoutez d'abord vos comptes et leurs URL dans Réglages › Serveurs"
+        if genre == "serveurs" and not serveurs.lire_urls(self.reglages.serveurs):
+            return "ajoutez d'abord les URL du fournisseur dans Réglages › Serveurs"
         if genre == "chaine" and not any(g["cle"] == cle for g in self.groupes):
             return "chaîne inconnue"
         self.demandes.append((genre, cle))
@@ -761,12 +811,14 @@ class Moteur:
                 log.warning("Historique des tests effacé : tous les scores repartent de zéro")
                 return
             if genre == "complet":
-                if self._analyse_complete("complet", self.groupes):
+                if self._analyse_complete("complet", self.groupes, reprendre=cle != "neuf"):
                     self.base.ecrire("dernier_complet", time.time())
             elif genre == "controle":
                 self._controle_rapide(self.groupes)
             elif genre == "serveurs":
-                if self._comparer_serveurs() is not None:
+                bilan = self._comparer_serveurs()
+                # URL changée : analyse complète neuve ; sinon on reprend celle qui avait été interrompue, s'il y en a une
+                if bilan and ((bilan.get("application") or {}).get("changements") or self.analyse_interrompue()):
                     self.demandes.append(("complet", None))    # puis analyse complète avec les meilleures URL
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
@@ -776,7 +828,7 @@ class Moteur:
         r = self.reglages
         dedans, id_nuit, fin_nuit = self._nuit()
         if r.analyse_nuit and dedans and self.base.lire("nuit_faite") != id_nuit:
-            if r.serveurs_auto_jours and serveurs.lire_liste(r.serveurs) and \
+            if r.serveurs_auto_jours and serveurs.lire_urls(r.serveurs) and \
                     time.time() - (self.base.lire("derniere_comparaison", 0) or 0) > r.serveurs_auto_jours * 86400:
                 self._comparer_serveurs(automatique=True)
             if self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit):
@@ -786,9 +838,15 @@ class Moteur:
                 self.base.ecrire("nuit_faite", id_nuit)
             self.appliquer_si_besoin()
             return
-        if r.analyse_au_demarrage and not getattr(self, "_demarrage_fait", False):
+        if not getattr(self, "_demarrage_fait", False):
             self._demarrage_fait = True
-            if time.time() - (self.base.lire("dernier_complet", 0) or 0) > 86400:
+            interrompue = self.analyse_interrompue()
+            if interrompue and not interrompue.get("arretee"):
+                log.info("Analyse complète interrompue (%d/%d) : elle reprend là où elle s'était arrêtée",
+                         interrompue["faits"], interrompue["total"])
+                self.demandes.append(("complet", None))
+                return
+            if r.analyse_au_demarrage and time.time() - (self.base.lire("dernier_complet", 0) or 0) > 86400:
                 log.info("Analyse au démarrage (dernière analyse complète il y a plus de 24 h)")
                 self.demandes.append(("complet", None))
                 return
