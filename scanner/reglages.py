@@ -49,7 +49,7 @@ DEFINITIONS = [
     ("memoire_jours", 3.0, 0.5, 30, "Mémoire (demi-vie, jours)",
      "Un test d'il y a 3 jours compte deux fois moins qu'un test d'aujourd'hui."),
     ("audio_min_kbps", 40, 0, 256, "Son minimum (kb/s)",
-     "En dessous (son métallique), la source passe en dernier recours. 0 = désactivé."),
+     "En dessous (son métallique), la source passe après toutes celles qui marchent correctement. 0 = désactivé."),
     ("meme_codec_en_secours", True, None, None, "Secours du même codec juste après la 1re source",
      "Évite que le lecteur fige quand Tuliprox change de source en pleine lecture."),
     ("incidents_reels", True, None, None, "Tenir compte des pannes vues par Tuliprox",

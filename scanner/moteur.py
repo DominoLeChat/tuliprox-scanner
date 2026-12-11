@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import classement
-from .mesure import mesurer, noter
+from .mesure import mesurer, note_lente, noter
 from .reglages import DONNEES
 from .tuliprox import ErreurTuliprox
 
@@ -67,6 +67,21 @@ class Moteur:
         self._demarre = time.time()
         self.derniere_application = base.lire("derniere_application")
         self._cache_classement = None
+        self._renoter_lentes()
+
+    def _renoter_lentes(self):
+        """Les tests « trop lente » d'avant la note graduée valaient tous 0,3 : on les renote d'après leur vitesse."""
+        if self.base.lire("renotation_lentes"):
+            return
+        n = 0
+        for id_, mesure in self.base._ex("SELECT id, mesure FROM tests WHERE verdict LIKE 'trop lente%'"):
+            v = json.loads(mesure or "{}").get("vitesse_min")
+            if v is not None:
+                self.base._ex("UPDATE tests SET note=? WHERE id=?", (note_lente(v, self.reglages.vitesse_min), id_))
+                n += 1
+        self.base.ecrire("renotation_lentes", True)
+        if n:
+            log.info("%d test(s) de sources lentes renoté(s) selon leur vitesse", n)
 
     # == surveillance ============================================================================================
     def surveiller(self):

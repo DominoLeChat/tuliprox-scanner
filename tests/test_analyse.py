@@ -45,7 +45,9 @@ class TestAnalyse(unittest.TestCase):
     def test_notes(self):
         self.assertEqual(noter(Mesure(erreur="refusée"), 0.9)[0], 0.0)
         self.assertEqual(noter(Mesure(demarrage_s=1, coupure="plus de données", duree_s=20), 0.9)[0], 0.0)
-        self.assertEqual(noter(Mesure(demarrage_s=1, vitesse_min=0.7), 0.9)[0], 0.3)
+        self.assertEqual(noter(Mesure(demarrage_s=1, vitesse_min=0.36), 0.9)[0], 0.0)
+        self.assertGreater(noter(Mesure(demarrage_s=1, vitesse_min=0.89), 0.9)[0], 0.55)
+        self.assertLess(noter(Mesure(demarrage_s=1, vitesse_min=0.82), 0.9)[0], 0.5)
         self.assertEqual(noter(Mesure(demarrage_s=1, vitesse_min=1.0), 0.9)[0], 1.0)
         self.assertIsNone(noter(Mesure(interrompue=True), 0.9)[0])
 
@@ -73,11 +75,8 @@ class TestClassement(unittest.TestCase):
         infos = {("p", "1"): h264, ("p", "2"): hevc, ("p", "3"): son16, ("p", "4"): hevc, ("p", "5"): h264_1080}
         ordre = classement.classer_groupe(membres, obs, infos, {}, {}, Reg(), maintenant)
         ids = [s["stream_id"] for s in ordre]
-        self.assertEqual(ids[0], "2")              # la meilleure fiable
-        self.assertEqual(ids[-1], "3")             # son dégradé en dernier recours
-        self.assertEqual(ids[3], "4")              # en panne après les fiables
-        # pas d'autre HEVC fiable : les H.264 suivent par qualité
-        self.assertEqual(ids[1:3], ["5", "1"])
+        # fiables par qualité (pas d'autre HEVC fiable), puis son dégradé mais qui marche, puis en panne
+        self.assertEqual(ids, ["2", "5", "1", "3", "4"])
 
     def test_meme_codec(self):
         maintenant = time.time()

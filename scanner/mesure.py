@@ -353,6 +353,13 @@ def mesurer(url, *, observation_s=40, rafale_max_s=30, demarrage_max_s=12, sans_
     return m
 
 
+def note_lente(vitesse, vitesse_min):
+    """Une source juste sous le seuil (0,89x) garde 0,6 ; une source à 0,5x ou moins, inregardable, vaut 0."""
+    if vitesse_min <= 0.5:
+        return 0.6
+    return round(0.6 * min(1.0, max(0.0, (vitesse - 0.5) / (vitesse_min - 0.5))), 2)
+
+
 def noter(m: Mesure, vitesse_min):
     """(note de 0 à 1, verdict lisible). None si la mesure ne compte pas (interrompue)."""
     if m.interrompue:
@@ -364,7 +371,7 @@ def noter(m: Mesure, vitesse_min):
     if m.coupure in ("plus de données", "fin du flux", "illisible"):
         return 0.0, f"coupure ({m.coupure}) après {m.duree_s:.0f} s"
     if m.vitesse_min is not None and m.vitesse_min < vitesse_min:
-        return 0.3, f"trop lente ({m.vitesse_min:.2f}x) : Tuliprox changerait de source"
+        return note_lente(m.vitesse_min, vitesse_min), f"trop lente ({m.vitesse_min:.2f}x) : Tuliprox changerait de source"
     if m.gels:
         return 0.6, f"{m.gels} gel(s), {m.gel_total_s} s"
     return 1.0, "parfaite"

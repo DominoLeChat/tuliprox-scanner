@@ -72,11 +72,14 @@ def classer_groupe(membres, obs, infos, derniers, incidents_recents, reglages, m
         sources.append(s)
 
     def cle_tri(s):
+        # 0 fiables, par qualité ; 1 utilisables (>= 50 %) ; 2 défaut (son dégradé…) mais qui marchent ;
+        # 3 en panne ou inregardables ; 4 défaut et en panne
+        utilisable = s["fiabilite"] >= 0.5
         if s["defauts"]:
-            return (2, -s["fiabilite"], -s["qualite"], s["rang_naturel"])
+            return (2 if utilisable else 4, -s["fiabilite"], -s["qualite"], s["rang_naturel"])
         if s["fiable"]:
             return (0, -s["qualite"], -s["fiabilite"], s["rang_naturel"])
-        return (1, -s["fiabilite"], -s["qualite"], s["rang_naturel"])
+        return (1 if utilisable else 3, -s["fiabilite"], -s["qualite"], s["rang_naturel"])
 
     sources.sort(key=cle_tri)
     raisons = {}
@@ -96,7 +99,7 @@ def classer_groupe(membres, obs, infos, derniers, incidents_recents, reglages, m
         if id(s) in raisons:
             s["raison"] = raisons[id(s)]
         elif s["defauts"]:
-            s["raison"] = "dernier recours : " + ", ".join(s["defauts"])
+            s["raison"] = "après les sources correctes : " + ", ".join(s["defauts"])
         elif s["fiable"]:
             s["raison"] = "fiable"
         elif not s["teste"]:
