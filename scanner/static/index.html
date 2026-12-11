@@ -124,6 +124,7 @@
       <div id="avance" hidden>
         <div class="action-av"><div><b>Appliquer l'ordre maintenant</b><div class="doux petit-texte">Envoie tout de suite le classement à Tuliprox (normalement automatique).</div></div><div><button onclick="action('appliquer')">Appliquer</button></div></div>
         <div class="action-av"><div><b>Recharger la liste des chaînes</b><div class="doux petit-texte">Après un changement de chaînes ou de groupes dans Tuliprox (sinon toutes les 30 min).</div></div><div><button onclick="action('actualiser')">Recharger</button></div></div>
+        <div class="action-av"><div><b>Lever la pause de sécurité</b><div class="doux petit-texte">Reprend tout de suite les tests d'un compte mis en pause après des refus du fournisseur. À n'utiliser que si vous savez pourquoi il refusait.</div></div><div><button onclick="action('lever_pause')">Lever la pause</button></div></div>
         <div class="action-av"><div><b>Recommencer l'analyse depuis le début</b><div class="doux petit-texte">Abandonne l'analyse en cours ou interrompue et reteste toutes les sources. L'historique est gardé.</div></div><div><button onclick="recommencer()">Recommencer</button></div></div>
         <div class="action-av"><div><b>Tout réinitialiser</b><div class="doux petit-texte">Efface l'historique des tests et des pannes, puis relance une analyse complète. Les réglages sont gardés.</div></div><div><button class="danger" onclick="reinitialiser()">Tout réinitialiser…</button></div></div>
         <div class="action-av"><div><b>Connexion</b><div class="doux petit-texte">Variables d'environnement du conteneur.</div></div><div class="doux petit-texte" id="connexion"></div></div>
@@ -224,7 +225,10 @@ async function rafraichirEtat() {
   const file = e.file.length ? `<div class="doux petit-texte">Ensuite : ${e.file.map((f) => esc(
     f.genre === "chaine" ? "chaîne " + f.cle : {complet: "analyse complète", controle: "contrôle rapide", serveurs: "comparaison des serveurs",
       reinitialiser: "réinitialisation"}[f.genre] || f.genre)).join(", ")}</div>` : "";
-  $("#etat").innerHTML = `${statut}${travail}${file}<div class="message doux" id="msg-action"></div>`;
+  const pauses = e.garde.pauses.map((p) => `<div style="margin-top:8px"><span class="pastille p-moyen">Pause de sécurité :
+      ${esc(p.compte)} jusqu'à ${quand(p.jusqua)}</span> <span class="doux petit-texte">${esc(p.raison)}</span>
+      <button class="petit" onclick="action('lever_pause')">Lever la pause</button></div>`).join("");
+  $("#etat").innerHTML = `${statut}${pauses}${travail}${file}<div class="message doux" id="msg-action"></div>`;
 
   const ec = e.echeances, app = e.derniere_application;
   const occupe = t && t.genre === "complet";

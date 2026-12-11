@@ -82,7 +82,7 @@ L'URL actuelle de chaque compte est ajoutée d'office.
 La comparaison :
 1. teste la connexion de chaque URL (API `player_api.php`) et écarte celles qui ne répondent pas ;
 2. mesure le temps de réponse des autres (médiane de 5 appels) ;
-3. regarde quelques chaînes tirées au hasard (leur 1re source) sur chaque URL ;
+3. teste des chaînes tirées au hasard, avec toutes leurs sources, sur chaque URL (2 chaînes par défaut) ;
 4. garde la meilleure (note, puis vitesse, puis temps de réponse). Elle remplace l'actuelle si celle-ci ne marche
    plus ou si l'écart dépasse le réglage (10 points par défaut) ;
 5. modifie l'URL dans `source.yml` (copie dans `/data/sauvegardes`), attend que personne ne regarde, redémarre
@@ -92,6 +92,14 @@ Elle se lance à la main (page d'accueil ou onglet Serveurs) et d'elle-même ava
 Le redémarrage passe par le socket Docker : quiconque y accède contrôle tout Docker sur la machine, donc gardez
 l'interface sur le réseau local ou protégez-la avec `MOT_DE_PASSE_UI`. Sans socket, le fichier est modifié et le
 scanner demande de redémarrer Tuliprox à la main.
+
+### Sécurité (anti-bannissement)
+
+Toutes les connexions du scanner au fournisseur (flux et appels d'API, tous comptes confondus) passent par un
+limiteur : 10 par minute au plus, espacées régulièrement. Après 4 refus de suite pour un compte (HTTP 401, 403, 5xx
+ou connexion impossible ; une chaîne absente, HTTP 404, ne compte pas), ce compte est mis en pause 15 min, puis 30,
+60… jusqu'à 4 h en cas de récidive. HTTP 429 met en pause tout de suite. La pause s'affiche sur l'accueil et peut
+être levée à la main. Tout se règle dans Réglages › Sécurité. Tuliprox lui-même n'est pas concerné.
 
 ### Reprise de l'analyse
 
@@ -111,8 +119,8 @@ redémarrage, elle reprend d'elle-même ; après « Arrêter », le bouton « Re
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
-- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs). L'onglet **Avancé** regroupe
-  les actions rares : appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
+- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Sécurité). L'onglet **Avancé** regroupe
+  les actions rares : lever une pause de sécurité, appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
   réinitialiser (avec confirmation).
 - **Journal** : les derniers évènements.
 - En haut, la version de l'image et si une mise à jour est disponible (vérifié toutes les 6 h auprès de GitHub).

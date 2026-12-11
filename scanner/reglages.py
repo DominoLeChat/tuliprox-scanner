@@ -66,13 +66,24 @@ DEFINITIONS = [
      "Une par ligne, ou collez le message du revendeur tel quel. Chaque URL est essayée avec chaque compte de "
      "Tuliprox (les identifiants sont lus dans source.yml) ; celles qui refusent un compte sont écartées pour lui. "
      "L'URL actuelle de chaque compte est ajoutée d'office."),
-    ("serveurs_chaines", 5, 2, 20, "Chaînes testées au hasard sur chaque URL", None),
+    ("serveurs_chaines_completes", 2, 1, 10, "Chaînes testées au hasard sur chaque URL",
+     "Chacune avec toutes ses sources (souvent 3 à 5). Plus de chaînes = comparaison plus sûre mais plus longue : "
+     "compter environ 25 s par source et par URL."),
     ("serveurs_ecart", 10, 0, 50, "Gain minimum pour changer d'URL (points)",
      "Note moyenne sur 100. Évite de changer pour une différence due au hasard."),
     ("serveurs_appliquer", True, None, None, "Changer l'URL dans Tuliprox automatiquement",
      "Modifie source.yml (monté sans « :ro ») puis redémarre Tuliprox (socket Docker), jamais pendant un visionnage."),
     ("serveurs_auto_jours", 7, 0, 60, "Refaire la comparaison tous les N jours (0 = à la main)",
      "Juste avant l'analyse de nuit."),
+    ("Sécurité", None, None, None, None, None),
+    ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers le fournisseur",
+     "Tous comptes confondus (flux et appels d'API), espacées régulièrement : évite d'être pris pour du « flood ». "
+     "Tuliprox lui-même n'est pas limité."),
+    ("garde_erreurs", 4, 2, 20, "Refus de suite avant une pause de sécurité",
+     "HTTP 401, 403, 5xx ou connexion impossible, sur des sources différentes. Une chaîne absente (404) ne compte pas. "
+     "HTTP 429 (« trop de requêtes ») met en pause tout de suite."),
+    ("garde_pause_min", 15, 5, 240, "Durée de la pause de sécurité (min)",
+     "Doublée à chaque récidive (jusqu'à 4 h), remise à zéro dès que le fournisseur répond normalement."),
 ]
 
 DEFAUTS = {nom: defaut for nom, defaut, *_ in DEFINITIONS if defaut is not None}

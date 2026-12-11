@@ -11,6 +11,7 @@ import threading
 import time
 
 from . import classement, serveurs
+from .garde import Garde
 from .fournisseur import Compte, lire_comptes
 from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
@@ -73,6 +74,7 @@ class Moteur:
         self._demarre = time.time()
         self.derniere_application = base.lire("derniere_application")
         self._cache_classement = None
+        self.garde = Garde(reglages)
         self._renoter_lentes()
         self._oublier_vitesses_v1()
 
@@ -179,9 +181,14 @@ class Moteur:
         coupure = _Coupure(self, travail)
 
         def mesure():
-            return mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
-                           rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
-                           sans_donnees_s=r.sans_donnees_s, arreter=coupure)
+            if not self.garde.attendre(compte.utilisateur, travail):
+                return Mesure(interrompue=True)
+            m = mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
+                        rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
+                        sans_donnees_s=r.sans_donnees_s, arreter=coupure)
+            if not m.interrompue:
+                self.garde.signaler(compte.utilisateur, m.http, m.erreur)
+            return m
 
         m = mesure()
         note, verdict = noter(m, r.vitesse_min)
@@ -444,18 +451,17 @@ class Moteur:
             return None
         groupes = [g for g in self.groupes if g["membres"]]
         ordre = self.classement()
-        echantillon = random.sample(groupes, min(r.serveurs_chaines, len(groupes)))
+        echantillon = random.sample(groupes, min(r.serveurs_chaines_completes, len(groupes)))
         sources = []
-        for g in echantillon:
-            premiere = (ordre.get(g["cle"]) or [None])[0]
-            if premiere:
-                sources.append({"chaine": g["nom"], "titre": premiere["titre"], "provider_id": premiere["provider_id"]})
+        for g in echantillon:                     # chaque chaîne tirée au hasard, avec toutes ses sources
+            for src in ordre.get(g["cle"]) or []:
+                sources.append({"chaine": g["nom"], "titre": src["titre"], "provider_id": src["provider_id"]})
         total = sum(len(c["urls"]) for c in comptes) * (1 + len(sources))
         travail = Travail("serveurs", "Comparaison des serveurs", total)
         with self._verrou:
             self.travail = travail
-        log.info("Comparaison des serveurs : %d compte(s), %d URL, %d chaîne(s) au hasard", len(comptes),
-                 sum(len(c["urls"]) for c in comptes), len(sources))
+        log.info("Comparaison des serveurs : %d compte(s), %d URL, %s au hasard (%d sources)", len(comptes),
+                 sum(len(c["urls"]) for c in comptes), ", ".join(g["nom"] for g in echantillon), len(sources))
         resultats = []
 
         def comparer(c):
@@ -464,12 +470,15 @@ class Moteur:
             resultats.append(res)
             # 1. l'URL répond-elle et accepte-t-elle le compte ?  2. « ping » des URL qui marchent
             for url in c["urls"]:
-                if travail.stop.is_set():
+                if not self.garde.attendre(c["utilisateur"], travail):
                     return
                 info = serveurs.connexion(url, c["utilisateur"], c["mot_de_passe"])
+                if info.get("ok") or info.get("http"):     # un serveur qui refuse ce compte n'est pas un signal
+                    self.garde.signaler(c["utilisateur"], 0 if info.get("ok") or info.get("refuse") else info["http"])
                 ligne = {"url": url, "connexion": info, "tests": []}
                 if info.get("ok"):
-                    ligne["latence_ms"] = serveurs.latence(url, c["utilisateur"], c["mot_de_passe"])
+                    ligne["latence_ms"] = serveurs.latence(url, c["utilisateur"], c["mot_de_passe"],
+                                                           avant=lambda: self.garde.attendre(c["utilisateur"], travail))
                     log.info("%s sur %s : connexion OK, %s ms", c["nom"], url, ligne["latence_ms"])
                 else:
                     (log.info if info.get("refuse") else log.warning)("%s sur %s : %s", c["nom"], url, info.get("erreur"))
@@ -491,9 +500,13 @@ class Moteur:
                                                               "source": f"{src['titre']} @ {ligne['url']}",
                                                               "depuis": time.time()}
                         try:
+                            if not self.garde.attendre(c["utilisateur"], travail):
+                                return
                             m = mesurer(compte.url_flux(src["provider_id"]), observation_s=r.controle_s,
                                         rafale_max_s=30, demarrage_max_s=r.demarrage_max_s,
                                         sans_donnees_s=r.sans_donnees_s, arreter=_Coupure(self, travail))
+                            if not m.interrompue:
+                                self.garde.signaler(c["utilisateur"], m.http, m.erreur)
                             note, verdict = noter(m, r.vitesse_min)
                         except Exception as e:      # une URL bizarre ne doit pas arrêter la comparaison
                             log.exception("Erreur pendant le test de %s", ligne["url"])
@@ -501,9 +514,9 @@ class Moteur:
                         finally:
                             travail.en_cours.pop(c["utilisateur"], None)
                         time.sleep(PAUSE_ENTRE_TESTS_S)
-                    ligne["tests"].append({"chaine": src["chaine"], "note": note, "verdict": verdict,
+                    ligne["tests"].append({"chaine": f"{src['chaine']} · {src['titre']}", "note": note, "verdict": verdict,
                                            "vitesse": m.vitesse_moy, "demarrage": m.demarrage_s})
-                    log.info("serveur %s · %s : %s", ligne["url"], src["chaine"], verdict)
+                    log.info("serveur %s · %s : %s", ligne["url"], src["titre"], verdict)
                     travail.fait += 1
 
         fils = [threading.Thread(target=comparer, args=(c,), daemon=True) for c in comptes]
@@ -773,6 +786,9 @@ class Moteur:
             log.info("%s demandée", "Réinitialisation" if genre == "reinitialiser" else "Nouvelle analyse depuis le début")
             return ("historique effacé, nouvelle analyse complète lancée" if genre == "reinitialiser"
                     else "l'analyse repart depuis le début")
+        if genre == "lever_pause":
+            leves = self.garde.lever()
+            return "pause levée : " + ", ".join(leves) if leves else "aucun compte en pause"
         if genre == "appliquer":
             return self.appliquer()["message"]
         if genre == "actualiser":

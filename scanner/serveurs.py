@@ -58,8 +58,8 @@ def connexion(url, utilisateur, mot_de_passe, delai=12):
         ms = round((time.monotonic() - t0) * 1000)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 513):
-            return {"ok": False, "refuse": True, "erreur": f"compte refusé par ce serveur (HTTP {e.code})"}
-        return {"ok": False, "erreur": f"HTTP {e.code}"}
+            return {"ok": False, "refuse": True, "http": e.code, "erreur": f"compte refusé par ce serveur (HTTP {e.code})"}
+        return {"ok": False, "http": e.code, "erreur": f"HTTP {e.code}"}
     except (urllib.error.URLError, OSError) as e:
         return {"ok": False, "erreur": f"injoignable ({getattr(e, 'reason', e)})"}
     try:
@@ -74,14 +74,16 @@ def connexion(url, utilisateur, mot_de_passe, delai=12):
             "expiration": int(exp) if str(exp or "").isdigit() else None}
 
 
-def latence(url, utilisateur, mot_de_passe, essais=5):
-    """Temps de réponse médian de l'API (ms) : un « ping » applicatif, le vrai ping étant souvent bloqué."""
+def latence(url, utilisateur, mot_de_passe, essais=3, avant=None):
+    """Temps de réponse médian de l'API (ms) : un « ping » applicatif, le vrai ping étant souvent bloqué.
+    `avant()` est appelé avant chaque appel (limiteur anti-flood) ; s'il renvoie False, on s'arrête."""
     temps = []
     for _ in range(essais):
+        if avant is not None and not avant():
+            break
         r = connexion(url, utilisateur, mot_de_passe, delai=8)
         if r.get("ok"):
             temps.append(r["ms"])
-        time.sleep(0.3)
     return round(statistics.median(temps)) if temps else None
 
 

@@ -143,6 +143,7 @@ def etat(moteur, connexion):
         "dernier_complet": moteur.base.lire("dernier_complet"),
         "analyse_interrompue": None if t and t.genre == "complet" else moteur.analyse_interrompue(),
         "serveurs": _resume_serveurs(moteur),
+        "garde": moteur.garde.public(),
         "dernier_controle": moteur.base.lire("dernier_controle"),
         "nb_chaines": len(moteur.groupes),
         "nb_sources": sum(len(g["membres"]) for g in moteur.groupes),

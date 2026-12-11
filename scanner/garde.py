@@ -1,0 +1,101 @@
+"""Sécurité anti-bannissement : espace les connexions au fournisseur et met un compte en pause s'il est refusé.
+
+Les panneaux Xtream bloquent surtout deux choses : trop de connexions simultanées (le scanner n'en ouvre jamais plus
+que Tuliprox n'en laisse libres) et le « flood », c'est-à-dire trop de requêtes en peu de temps depuis la même
+adresse IP. Ici :
+- toutes les connexions (flux et appels d'API, tous comptes confondus) passent par un même limiteur ;
+- après plusieurs refus de suite pour un compte (HTTP 401/403/429/5xx, connexion impossible), ce compte est mis en
+  pause, et la pause double à chaque récidive ;
+- HTTP 429 (« trop de requêtes ») met le compte en pause tout de suite.
+"""
+import collections
+import logging
+import threading
+import time
+
+log = logging.getLogger("garde")
+
+PAUSE_MAX_MIN = 240
+
+
+def suspecte(http, erreur):
+    """Une erreur qui peut venir d'une protection du fournisseur (et pas d'une chaîne simplement en panne)."""
+    if http:
+        return http in (401, 403, 429) or http >= 500
+    return bool(erreur) and erreur.startswith("connexion impossible")
+
+
+class Garde:
+    def __init__(self, reglages):
+        self.reglages = reglages
+        self._verrou = threading.Lock()
+        self._ouvertures = collections.deque()        # horodatage des dernières connexions, tous comptes
+        self._comptes = {}                            # utilisateur -> {erreurs, pauses, jusqua, raison}
+
+    def _etat(self, cle):
+        return self._comptes.setdefault(cle, {"erreurs": 0, "pauses": 0, "jusqua": 0.0, "raison": ""})
+
+    def attendre(self, cle, travail=None):
+        """Bloque jusqu'à ce qu'une connexion pour le compte `cle` soit permise. False si le travail s'arrête."""
+        while True:
+            if travail is not None and travail.stop.is_set():
+                return False
+            maintenant = time.time()
+            par_minute = max(1, self.reglages.garde_par_minute)
+            with self._verrou:
+                e = self._etat(cle)
+                while self._ouvertures and self._ouvertures[0] < maintenant - 60:
+                    self._ouvertures.popleft()
+                attente, raison = 0.0, None
+                if e["jusqua"] > maintenant:
+                    attente = e["jusqua"] - maintenant
+                    raison = (f"pause de sécurité pour {cle} jusqu'à "
+                              f"{time.strftime('%H:%M', time.localtime(e['jusqua']))} ({e['raison']})")
+                elif len(self._ouvertures) >= par_minute:
+                    attente = self._ouvertures[0] + 60 - maintenant
+                elif self._ouvertures and maintenant - self._ouvertures[-1] < 60 / par_minute:
+                    attente = self._ouvertures[-1] + 60 / par_minute - maintenant
+                if attente <= 0:
+                    self._ouvertures.append(maintenant)
+                    if travail is not None and travail.attente and travail.attente.startswith("pause de sécurité"):
+                        travail.attente = None
+                    return True
+            if travail is not None and raison:
+                travail.attente = raison
+            time.sleep(min(attente, 2.0))
+
+    def signaler(self, cle, http=0, erreur=""):
+        """Résultat d'une connexion : remet le compteur à zéro, ou le fait monter jusqu'à la pause."""
+        with self._verrou:
+            e = self._etat(cle)
+            if not suspecte(http, erreur):
+                if e["erreurs"] or e["pauses"]:
+                    log.info("%s : le fournisseur répond de nouveau normalement", cle)
+                e["erreurs"], e["pauses"] = 0, 0
+                return
+            e["erreurs"] += 1
+            seuil = max(1, self.reglages.garde_erreurs)
+            if http == 429 or e["erreurs"] >= seuil:
+                minutes = min(PAUSE_MAX_MIN, self.reglages.garde_pause_min * (2 ** e["pauses"]))
+                e["pauses"] += 1
+                e["erreurs"] = 0
+                e["jusqua"] = time.time() + minutes * 60
+                e["raison"] = ("le fournisseur demande de ralentir (HTTP 429)" if http == 429
+                               else f"{seuil} refus de suite, dernier : {erreur or 'HTTP %s' % http}")
+                log.warning("Pause de sécurité de %d min pour %s : %s", minutes, cle, e["raison"])
+
+    def lever(self):
+        with self._verrou:
+            leves = [c for c, e in self._comptes.items() if e["jusqua"] > time.time()]
+            for e in self._comptes.values():
+                e.update(erreurs=0, pauses=0, jusqua=0.0, raison="")
+        if leves:
+            log.info("Pause de sécurité levée à la main : %s", ", ".join(leves))
+        return leves
+
+    def public(self):
+        maintenant = time.time()
+        with self._verrou:
+            return {"par_minute": len([t for t in self._ouvertures if t >= maintenant - 60]),
+                    "pauses": [{"compte": c, "jusqua": e["jusqua"], "raison": e["raison"]}
+                               for c, e in self._comptes.items() if e["jusqua"] > maintenant]}
