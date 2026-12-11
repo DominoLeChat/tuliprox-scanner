@@ -1,0 +1,104 @@
+# tuliprox-scanner
+
+Teste en arrière-plan toutes les sources de chaque chaîne d'une cible Tuliprox et range chaque groupe de secours
+(failover) dans le bon ordre : la meilleure source **qui marche** en premier, un secours du même codec juste
+derrière, et les sources lentes, coupées ou au son dégradé à la fin.
+
+L'ordre est envoyé à Tuliprox par son API (le même chemin que l'éditeur de l'interface web). Il est appliqué à
+chaud, sans redémarrage.
+
+## Ce qu'il fait
+
+| Quand | Quoi |
+|---|---|
+| Chaque nuit (01:00–06:30 par défaut) | **Analyse complète** : chaque source est lue ~40 s chez le fournisseur, sur tous les comptes en parallèle. Ce qui n'est pas fini reprend la nuit suivante. |
+| En journée, toutes les 3 h | **Contrôle rapide** : la 1re source de chaque chaîne est lue 20 s, sur le compte de secours seulement. Si elle ne démarre pas, la suivante est essayée et passe devant. |
+| Au démarrage du conteneur | Analyse complète si la dernière date de plus de 24 h. |
+| À la demande | Boutons dans l'interface : analyse complète, contrôle rapide, une seule chaîne. |
+| Dès que quelqu'un regarde | Les tests s'arrêtent tout de suite (moins de 2 s) et reprennent 15 min après le dernier visionnage. |
+
+Pour chaque source il mesure :
+- le délai avant la 1re image ;
+- la vitesse tenue après la rafale de démarrage (sous 0,9x, Tuliprox change de source) ;
+- les coupures et les gels qu'un lecteur aurait subis ;
+- le codec, la résolution, les images/s, et les débits vidéo et audio.
+
+Les pannes que Tuliprox a vues pendant un vrai visionnage comptent aussi.
+
+La fiabilité combine tous les tests, les récents pesant plus (demi-vie de 3 jours). Les sources au-dessus du seuil
+(90 %) sont classées par qualité, les autres viennent après, par fiabilité.
+
+## Installation (Docker Compose / Dockhand)
+
+```yaml
+services:
+  tuliprox-scanner:
+    image: ghcr.io/dominolechat/tuliprox-scanner:latest
+    container_name: tuliprox-scanner
+    restart: unless-stopped
+    ports:
+      - "8097:8080"
+    environment:
+      - TZ=Europe/Paris
+      - TULIPROX_URL=http://tuliprox:8901
+      - TULIPROX_UTILISATEUR=admin              # identifiant de l'interface web de Tuliprox
+      - TULIPROX_MOT_DE_PASSE=motdepasse
+      - TULIPROX_CIBLE=france_tv                # la cible dont on range les groupes
+      # - MOT_DE_PASSE_UI=...                   # protège l'interface du scanner (facultatif)
+    volumes:
+      - /DATA/AppData/tuliprox-scanner:/data
+      - /DATA/AppData/tuliprox/config/source.yml:/tuliprox/source.yml:ro
+    networks:
+      - tuliprox
+
+networks:
+  tuliprox:
+    external: true
+    name: tuliprox_default
+```
+
+Le scanner lit les comptes du fournisseur (entrées et alias, `${env:…}` compris) dans le `source.yml` de Tuliprox,
+monté en lecture seule. On peut aussi les donner dans `COMPTES_FOURNISSEUR` (JSON :
+`[{"entree":"motherboard","nom":"motherboard","url":"http://…","utilisateur":"…","mot_de_passe":"…","priorite":0}]`).
+
+### À régler dans Tuliprox
+
+- **`probe_live: false`** sur l'entrée. Avec la politique `priority`, les sondages de Tuliprox ne changent pas
+  l'ordre, et ils occupent la connexion du fournisseur. Le scanner attend alors qu'elle se libère.
+- Les groupes de secours doivent être actifs sur la cible (`failover_groups`).
+- Le scanner remplace l'ordre (`order`) des groupes dans `failover.yml`. Le reste du fichier est gardé : groupes
+  manuels à sélecteurs, exclusions, noms. Le contenu d'origine est sauvegardé une fois dans
+  `/data/sauvegarde-ordre-avant-scanner.json`.
+
+## Interface
+
+`http://<serveur>:8097`
+
+- **Chaînes** : la sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
+  fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
+  historique.
+- **Réglages** : horaires, durées de mesure, seuils (vitesse minimale, son minimum, seuil de fiabilité, mémoire),
+  secours du même codec, chaînes à tester en premier, application automatique ou non.
+- **Journal** : les derniers évènements.
+
+## Variables d'environnement
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `TULIPROX_URL` | `http://tuliprox:8901` | Adresse de Tuliprox |
+| `TULIPROX_UTILISATEUR` / `TULIPROX_MOT_DE_PASSE` | | Identifiant de l'interface web de Tuliprox |
+| `TULIPROX_CIBLE` | `france_tv` | Cible (target) à ranger |
+| `SOURCE_YML` | `/tuliprox/source.yml` | Fichier des entrées de Tuliprox |
+| `COMPTES_FOURNISSEUR` | | Comptes en JSON, à la place du source.yml |
+| `MOT_DE_PASSE_UI` | | Mot de passe de l'interface (n'importe quel identifiant) |
+| `PORT` | `8080` | Port de l'interface dans le conteneur |
+
+## Développement
+
+```bash
+pip install pyyaml
+python -m unittest discover tests
+```
+
+`tests/faux_fournisseur.py` et `tests/faux_tuliprox.py` simulent un fournisseur (sources bonnes, lentes, coupées,
+muettes, son dégradé…) et l'API de Tuliprox, pour essayer le tout de bout en bout.

@@ -1,0 +1,150 @@
+"""Interface web (page unique) et petite API JSON."""
+import base64
+import collections
+import hmac
+import json
+import logging
+import os
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import classement
+from .reglages import connexion_publique, definitions_pour_ui
+
+STATIQUE = os.path.join(os.path.dirname(__file__), "static")
+
+
+class Journal(logging.Handler):
+    """Garde les dernières lignes du journal pour l'interface."""
+    def __init__(self, taille=400):
+        super().__init__()
+        self.lignes = collections.deque(maxlen=taille)
+
+    def emit(self, record):
+        try:
+            self.lignes.append({"ts": record.created, "niveau": record.levelname, "texte": record.getMessage()})
+        except Exception:
+            pass
+
+
+def creer_serveur(moteur, connexion, reglages, journal):
+    class Gestionnaire(BaseHTTPRequestHandler):
+        server_version = "tuliprox-scanner"
+
+        def log_message(self, *_args):
+            pass
+
+        def _autorise(self):
+            if not connexion.mot_de_passe_ui:
+                return True
+            entete = self.headers.get("Authorization", "")
+            if entete.startswith("Basic "):
+                try:
+                    _u, _, mdp = base64.b64decode(entete[6:]).decode().partition(":")
+                except ValueError:
+                    mdp = ""
+                if hmac.compare_digest(mdp.encode(), connexion.mot_de_passe_ui.encode()):
+                    return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="tuliprox-scanner"')
+            self.end_headers()
+            return False
+
+        def _json(self, donnees, statut=200):
+            corps = json.dumps(donnees, ensure_ascii=False).encode()
+            self.send_response(statut)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(corps)))
+            self.end_headers()
+            self.wfile.write(corps)
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            if url.path == "/sante":
+                return self._json({"ok": True})
+            if not self._autorise():
+                return
+            if url.path in ("/", "/index.html"):
+                with open(os.path.join(STATIQUE, "index.html"), "rb") as f:
+                    corps = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(corps)))
+                self.end_headers()
+                self.wfile.write(corps)
+            elif url.path == "/api/etat":
+                self._json(etat(moteur, connexion))
+            elif url.path == "/api/chaines":
+                self._json(chaines(moteur))
+            elif url.path == "/api/reglages":
+                self._json({"valeurs": reglages.tout(), "definitions": definitions_pour_ui()})
+            elif url.path == "/api/journal":
+                self._json(list(journal.lignes))
+            elif url.path == "/api/historique":
+                q = parse_qs(url.query)
+                self._json(moteur.base.historique(q.get("entree", [""])[0], q.get("id", [""])[0]))
+            else:
+                self._json({"erreur": "introuvable"}, 404)
+
+        def do_POST(self):
+            if not self._autorise():
+                return
+            longueur = int(self.headers.get("Content-Length") or 0)
+            try:
+                corps = json.loads(self.rfile.read(longueur) or b"{}") if longueur else {}
+            except ValueError:
+                return self._json({"erreur": "JSON invalide"}, 400)
+            url = urlparse(self.path)
+            if url.path == "/api/reglages":
+                erreurs = reglages.modifier(corps)
+                if not erreurs:
+                    moteur.invalider()
+                    logging.getLogger("web").info("Réglages enregistrés")
+                self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
+            elif url.path == "/api/action":
+                genre = corps.get("action")
+                if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser"):
+                    return self._json({"erreur": "action inconnue"}, 400)
+                self._json({"message": moteur.demander(genre, corps.get("cle"))})
+            else:
+                self._json({"erreur": "introuvable"}, 404)
+
+    serveur = ThreadingHTTPServer(("0.0.0.0", connexion.port), Gestionnaire)
+    serveur.daemon_threads = True
+    return serveur
+
+
+def etat(moteur, connexion):
+    t = moteur.travail
+    jour = time.time() - 86400
+    cl = moteur.classement() if moteur.groupes else {}
+    chaines_sures = sum(1 for s in cl.values() if s and s[0]["fiable"])
+    return {
+        "tuliprox": {"ok": moteur.tuliprox_erreur is None, "erreur": moteur.tuliprox_erreur or moteur.groupes_erreur,
+                     "spectateurs": moteur.spectateurs, "connexions": moteur.connexions_tuliprox, "cible": connexion.cible},
+        "occupe": moteur.occupe,
+        "travail": t.public() if t else None,
+        "file": [{"genre": g, "cle": c} for g, c in list(moteur.demandes)],
+        "echeances": moteur.prochaines_echeances(),
+        "derniere_application": moteur.derniere_application,
+        "dernier_complet": moteur.base.lire("dernier_complet"),
+        "dernier_controle": moteur.base.lire("dernier_controle"),
+        "nb_chaines": len(moteur.groupes),
+        "nb_sources": sum(len(g["membres"]) for g in moteur.groupes),
+        "chaines_sures": chaines_sures,
+        "tests_24h": moteur.base.resume(jour),
+        "comptes": [c.public() for liste in moteur.comptes.values() for c in liste],
+        "connexion": connexion_publique(connexion),
+    }
+
+
+def chaines(moteur):
+    cl = moteur.classement()
+    sortie = []
+    for g in moteur.groupes:
+        sources = cl.get(g["cle"], [])
+        sortie.append({"cle": g["cle"], "nom": g["nom"], "theme": g["theme"], "logo": g["logo"],
+                       "fiabilite": round(classement.fiabilite_chaine(sources), 3), "sources": sources})
+    return sortie

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuliprox Scanner</title>
+<style>
+  :root {
+    --fond: #f6f7f9; --carte: #ffffff; --texte: #1c1f24; --doux: #687080; --ligne: #e3e6eb;
+    --ok: #1a7f4b; --ok-fond: #e3f4ea; --moyen: #9a6400; --moyen-fond: #fff3d6; --ko: #b3261e; --ko-fond: #fbe4e2;
+    --accent: #2f5bd3; --accent-fond: #e8eefc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fond: #14161a; --carte: #1d2026; --texte: #e8eaee; --doux: #9aa1ad; --ligne: #2e323a;
+      --ok: #5fd197; --ok-fond: #183326; --moyen: #f0bf5a; --moyen-fond: #3a2f14; --ko: #ff8a80; --ko-fond: #3d1d1b;
+      --accent: #8aa9ff; --accent-fond: #1f2a47;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--fond); color: var(--texte); }
+  header { padding: 16px 20px 0; max-width: 1200px; margin: 0 auto; }
+  main { padding: 0 20px 40px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sous { color: var(--doux); margin: 0 0 14px; }
+  .carte { background: var(--carte); border: 1px solid var(--ligne); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .grille { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .stat .val { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .lib { color: var(--doux); font-size: 12px; }
+  .pastille { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .p-ok { background: var(--ok-fond); color: var(--ok); }
+  .p-moyen { background: var(--moyen-fond); color: var(--moyen); }
+  .p-ko { background: var(--ko-fond); color: var(--ko); }
+  .p-info { background: var(--accent-fond); color: var(--accent); }
+  button { font: inherit; border: 1px solid var(--ligne); background: var(--carte); color: var(--texte); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.principal { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.petit { padding: 2px 8px; font-size: 12px; }
+  .boutons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .barre { height: 6px; background: var(--ligne); border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
+  .barre > div { height: 100%; background: var(--accent); transition: width .4s; }
+  nav { display: flex; gap: 4px; border-bottom: 1px solid var(--ligne); margin-bottom: 14px; }
+  nav a { padding: 8px 14px; color: var(--doux); text-decoration: none; border-bottom: 2px solid transparent; cursor: pointer; }
+  nav a.actif { color: var(--texte); border-bottom-color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ligne); vertical-align: top; }
+  th { color: var(--doux); font-weight: 500; font-size: 12px; }
+  td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.chaine { cursor: pointer; }
+  tr.chaine:hover td { background: var(--fond); }
+  tr.detail td { background: var(--fond); padding: 0 8px 10px 28px; }
+  .doux { color: var(--doux); }
+  .petit-texte { font-size: 12px; }
+  .outils { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  input[type=search], input[type=text], input[type=number], input[type=time] { font: inherit; padding: 5px 8px; border: 1px solid var(--ligne); border-radius: 6px; background: var(--carte); color: var(--texte); }
+  input[type=search] { min-width: 240px; }
+  .reglage { display: grid; grid-template-columns: 300px 1fr; gap: 6px 16px; padding: 8px 0; border-bottom: 1px solid var(--ligne); align-items: start; }
+  .reglage label { font-weight: 500; }
+  .reglage .aide { color: var(--doux); font-size: 12px; grid-column: 2; }
+  h2 { font-size: 15px; margin: 16px 0 6px; }
+  .journal { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; max-height: 70vh; overflow: auto; }
+  .journal .WARNING { color: var(--moyen); } .journal .ERROR { color: var(--ko); }
+  dialog { border: 1px solid var(--ligne); border-radius: 10px; background: var(--carte); color: var(--texte); max-width: 900px; width: 95vw; }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  .message { margin-top: 8px; min-height: 1.2em; }
+  @media (max-width: 700px) { .reglage { grid-template-columns: 1fr; } .reglage .aide { grid-column: 1; } .cache-mobile { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tuliprox Scanner</h1>
+  <p class="sous" id="sous">Classe les sources de chaque chaîne pour que la TV démarre du premier coup.</p>
+</header>
+<main>
+  <section class="carte" id="etat">Chargement…</section>
+  <nav>
+    <a data-onglet="chaines" class="actif">Chaînes</a>
+    <a data-onglet="reglages">Réglages</a>
+    <a data-onglet="journal">Journal</a>
+  </nav>
+
+  <section id="onglet-chaines">
+    <div class="outils">
+      <input type="search" id="recherche" placeholder="Rechercher une chaîne…">
+      <label><input type="checkbox" id="problemes"> Seulement les chaînes à surveiller</label>
+      <span class="doux petit-texte" id="compte-chaines"></span>
+    </div>
+    <div class="carte" style="padding:0">
+      <table>
+        <thead><tr><th>Chaîne</th><th class="cache-mobile">Thème</th><th>Sûreté</th><th>1re source</th><th class="cache-mobile">Dernier test</th><th></th></tr></thead>
+        <tbody id="liste"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="onglet-reglages" hidden>
+    <div class="carte">
+      <form id="form-reglages"></form>
+      <div class="boutons"><button class="principal" id="enregistrer">Enregistrer</button></div>
+      <div class="message" id="msg-reglages"></div>
+    </div>
+    <div class="carte doux petit-texte" id="connexion"></div>
+  </section>
+
+  <section id="onglet-journal" hidden>
+    <div class="carte journal" id="journal"></div>
+  </section>
+</main>
+
+<dialog id="fenetre">
+  <div id="fenetre-contenu"></div>
+  <div class="boutons"><button onclick="document.getElementById('fenetre').close()">Fermer</button></div>
+</dialog>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+let CHAINES = [], OUVERTES = new Set(), DERNIER_FAIT = null;
+
+async function api(chemin, corps) {
+  const r = await fetch(chemin, corps === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(corps)});
+  return r.json();
+}
+function quand(ts) {
+  if (!ts) return "jamais";
+  const d = new Date(ts * 1000), maint = new Date();
+  const h = d.toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"});
+  if (d.toDateString() === maint.toDateString()) return "aujourd'hui " + h;
+  const hier = new Date(maint); hier.setDate(maint.getDate() - 1);
+  if (d.toDateString() === hier.toDateString()) return "hier " + h;
+  const demain = new Date(maint); demain.setDate(maint.getDate() + 1);
+  if (d.toDateString() === demain.toDateString()) return "demain " + h;
+  return d.toLocaleDateString("fr-FR", {day: "numeric", month: "short"}) + " " + h;
+}
+function pct(x) { return Math.round(x * 100) + " %"; }
+function pastilleFiab(f, teste) {
+  if (teste === false) return '<span class="pastille p-info">à tester</span>';
+  const c = f >= 0.95 ? "p-ok" : f >= 0.8 ? "p-moyen" : "p-ko";
+  return `<span class="pastille ${c}">${pct(f)}</span>`;
+}
+function media(i) {
+  if (!i || !i.vcodec) return '<span class="doux">—</span>';
+  const res = i.hauteur ? `${i.hauteur}p` : "";
+  const ips = i.ips ? `${Math.round(i.ips)} i/s` : "";
+  return `${esc(i.vcodec.toUpperCase())} ${res} ${ips} · ${i.vkbps ? (i.vkbps / 1000).toFixed(1) + " Mb/s" : ""}`;
+}
+function son(i) {
+  if (!i || !i.acodec) return '<span class="doux">—</span>';
+  return `${esc(i.acodec.toUpperCase())}${i.aprofil ? " " + esc(i.aprofil) : ""} ${i.akbps || "?"} kb/s`;
+}
+
+async function rafraichirEtat() {
+  let e;
+  try { e = await api("/api/etat"); } catch { $("#etat").innerHTML = '<span class="pastille p-ko">Scanner injoignable</span>'; return; }
+  const t = e.travail, tp = e.tuliprox;
+  let statut;
+  if (!tp.ok) statut = `<span class="pastille p-ko">Tuliprox : ${esc(tp.erreur || "injoignable")}</span>`;
+  else if (tp.spectateurs > 0) statut = `<span class="pastille p-moyen">${tp.spectateurs} visionnage(s) en cours : tests en pause</span>`;
+  else statut = `<span class="pastille p-ok">Tuliprox OK · personne ne regarde</span>`;
+  let travail = '<div class="doux" style="margin-top:8px">Aucune analyse en cours.</div>';
+  if (t) {
+    const p = t.total ? Math.round(100 * t.fait / t.total) : 0;
+    const cours = t.en_cours.map((c) => `${esc(c.source)} <span class="doux">(${esc(c.compte)})</span>`).join(" · ");
+    travail = `<div style="margin-top:10px"><b>${esc(t.libelle)}</b> — ${t.fait}/${t.total}
+      ${t.attente ? ` · <span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
+      <div class="barre"><div style="width:${p}%"></div></div>
+      <div class="doux petit-texte">${cours ? "En test : " + cours : ""}</div></div>`;
+    if (DERNIER_FAIT !== null && t.fait !== DERNIER_FAIT) chargerChaines();
+    DERNIER_FAIT = t.fait;
+  } else if (DERNIER_FAIT !== null) { DERNIER_FAIT = null; chargerChaines(); }
+  const app = e.derniere_application;
+  const ec = e.echeances;
+  $("#etat").innerHTML = `${statut}
+    ${travail}
+    ${e.file.length ? `<div class="doux petit-texte">Ensuite : ${e.file.map((f) => esc(f.genre === "chaine" ? "chaîne " + f.cle : f.genre)).join(", ")}</div>` : ""}
+    <div class="grille" style="margin-top:12px">
+      <div class="stat"><div class="val">${e.chaines_sures}/${e.nb_chaines}</div><div class="lib">chaînes avec une 1re source fiable</div></div>
+      <div class="stat"><div class="val">${e.tests_24h.tests}</div><div class="lib">tests sur 24 h (${e.tests_24h.parfaits} parfaits)</div></div>
+      <div class="stat"><div class="val">${quand(e.dernier_complet)}</div><div class="lib">dernière analyse complète</div></div>
+      <div class="stat"><div class="val">${ec.nuit_en_cours ? "en cours" : ec.nuit ? quand(ec.nuit) : "désactivée"}</div><div class="lib">analyse de nuit</div></div>
+      <div class="stat"><div class="val">${ec.controle ? quand(ec.controle) : "désactivé"}</div><div class="lib">prochain contrôle rapide</div></div>
+      <div class="stat"><div class="val">${app ? quand(app.ts) : "jamais"}</div><div class="lib">${app ? esc(app.message) : "ordre envoyé à Tuliprox"}</div></div>
+    </div>
+    <div class="boutons">
+      <button class="principal" onclick="action('complet')">Analyse complète maintenant</button>
+      <button onclick="action('controle')">Contrôle rapide</button>
+      <button onclick="action('appliquer')">Appliquer l'ordre dans Tuliprox</button>
+      <button onclick="action('actualiser')">Recharger la liste des chaînes</button>
+      ${t ? '<button onclick="action(\'stop\')">Arrêter</button>' : ""}
+    </div>
+    <div class="message doux" id="msg-action"></div>`;
+  $("#sous").textContent = `Cible ${tp.cible} · ${e.nb_sources} sources · comptes : ${e.comptes.map((c) => c.nom).join(", ") || "aucun (source.yml ?)"}`;
+  $("#connexion").innerHTML = "Connexion : " + Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(" · ");
+}
+
+async function action(nom, cle) {
+  const r = await api("/api/action", {action: nom, cle});
+  const m = $("#msg-action"); if (m) m.textContent = r.message || r.erreur || "";
+  setTimeout(rafraichirEtat, 500);
+}
+
+async function chargerChaines() {
+  CHAINES = await api("/api/chaines");
+  afficherChaines();
+}
+function afficherChaines() {
+  const q = $("#recherche").value.toLowerCase().trim(), prob = $("#problemes").checked;
+  const lignes = [];
+  let n = 0;
+  for (const c of CHAINES) {
+    if (q && !c.nom.toLowerCase().includes(q)) continue;
+    const s1 = c.sources[0];
+    if (prob && s1 && s1.fiable && c.fiabilite >= 0.95) continue;
+    n++;
+    const ouvert = OUVERTES.has(c.cle);
+    lignes.push(`<tr class="chaine" data-cle="${esc(c.cle)}">
+      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} source(s)</span></td>
+      <td class="cache-mobile doux">${esc(c.theme)}</td>
+      <td>${pastilleFiab(c.fiabilite, c.sources.some((s) => s.teste))}</td>
+      <td>${s1 ? esc(s1.titre) + '<div class="doux petit-texte">' + media(s1.info) + "</div>" : "—"}</td>
+      <td class="cache-mobile doux petit-texte">${s1 && s1.dernier ? quand(s1.dernier.ts) + "<br>" + esc(s1.dernier.verdict) : "—"}</td>
+      <td><button class="petit tester" data-cle="${esc(c.cle)}">Tester</button></td></tr>`);
+    if (ouvert) lignes.push(`<tr class="detail"><td colspan="6">${detail(c)}</td></tr>`);
+  }
+  $("#liste").innerHTML = lignes.join("") || '<tr><td colspan="6" class="doux">Aucune chaîne.</td></tr>';
+  $("#compte-chaines").textContent = `${n} chaîne(s)`;
+  document.querySelectorAll("tr.chaine").forEach((tr) => tr.onclick = () => {
+    const k = tr.dataset.cle; OUVERTES.has(k) ? OUVERTES.delete(k) : OUVERTES.add(k); afficherChaines();
+  });
+  document.querySelectorAll("button.tester").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); action("chaine", b.dataset.cle); });
+  document.querySelectorAll("a.hist").forEach((a) => a.onclick = (ev) => { ev.preventDefault(); historique(a.dataset.entree, a.dataset.id, a.dataset.titre); });
+}
+function detail(c) {
+  return `<table class="petit-texte"><thead><tr><th>#</th><th>Source</th><th>Fiabilité</th><th>Qualité</th><th>Image</th><th>Son</th><th>Dernier test</th><th>Pourquoi ici</th></tr></thead><tbody>
+    ${c.sources.map((s) => `<tr>
+      <td class="n">${s.rang}</td>
+      <td><a href="#" class="hist" data-entree="${esc(s.entree)}" data-id="${esc(s.stream_id)}" data-titre="${esc(s.titre)}">${esc(s.titre)}</a><div class="doux">${esc(s.entree)} · ${esc(s.stream_id)}</div></td>
+      <td class="n">${pastilleFiab(s.fiabilite, s.teste)}<div class="doux">${s.confiance.toFixed(1)} test(s) eff.${s.incidents ? " · " + s.incidents + " panne(s) réelle(s)" : ""}</div></td>
+      <td class="n">${s.qualite}</td>
+      <td>${media(s.info)}</td>
+      <td>${son(s.info)}</td>
+      <td>${s.dernier ? quand(s.dernier.ts) + "<div class='doux'>" + esc(s.dernier.verdict) + "</div>" : '<span class="doux">—</span>'}</td>
+      <td>${esc(s.raison)}</td></tr>`).join("")}
+    </tbody></table>`;
+}
+async function historique(entree, id, titre) {
+  const h = await api(`/api/historique?entree=${encodeURIComponent(entree)}&id=${encodeURIComponent(id)}`);
+  const lignes = h.tests.map((t) => `<tr><td>${quand(t.ts)}</td><td>${t.genre === "controle" ? "contrôle" : "complet"}</td><td>${esc(t.compte)}</td>
+    <td>${pastilleFiab(t.note)}</td><td>${esc(t.verdict)}</td>
+    <td class="n">${t.mesure.demarrage_s ?? "—"} s</td><td class="n">${t.mesure.vitesse_min ?? "—"}</td><td class="n">${t.mesure.gels ?? 0}</td></tr>`).join("");
+  const inc = h.incidents.map((i) => `<li>${quand(i.ts)} — ${esc(i.detail)}</li>`).join("");
+  $("#fenetre-contenu").innerHTML = `<h2>${esc(titre)}</h2>
+    <table class="petit-texte"><thead><tr><th>Quand</th><th>Type</th><th>Compte</th><th>Note</th><th>Verdict</th><th>1re image</th><th>Vitesse min</th><th>Gels</th></tr></thead>
+    <tbody>${lignes || '<tr><td colspan="8" class="doux">Pas encore testée.</td></tr>'}</tbody></table>
+    ${inc ? "<h2>Pannes pendant un vrai visionnage</h2><ul>" + inc + "</ul>" : ""}`;
+  $("#fenetre").showModal();
+}
+
+async function chargerReglages() {
+  const r = await api("/api/reglages");
+  let html = "", section = null;
+  for (const d of r.definitions) {
+    if (d.section !== section) { section = d.section; html += `<h2>${esc(section)}</h2>`; }
+    const v = r.valeurs[d.nom];
+    let champ;
+    if (d.type === "bool") champ = `<input type="checkbox" name="${d.nom}" ${v ? "checked" : ""}>`;
+    else if (d.type === "heure") champ = `<input type="time" name="${d.nom}" value="${esc(v)}">`;
+    else if (d.type === "texte") champ = `<input type="text" name="${d.nom}" value="${esc(v)}" style="width:100%">`;
+    else champ = `<input type="number" name="${d.nom}" value="${v}" min="${d.min}" max="${d.max}" step="${d.type === "float" ? "0.05" : "1"}">
+      <span class="doux petit-texte">défaut ${d.defaut}</span>`;
+    html += `<div class="reglage"><label>${esc(d.libelle)}</label><div>${champ}</div>${d.aide ? `<div class="aide">${esc(d.aide)}</div>` : ""}</div>`;
+  }
+  $("#form-reglages").innerHTML = html;
+}
+$("#enregistrer").onclick = async () => {
+  const valeurs = {};
+  document.querySelectorAll("#form-reglages input").forEach((i) => valeurs[i.name] = i.type === "checkbox" ? i.checked : i.value);
+  const r = await api("/api/reglages", valeurs);
+  $("#msg-reglages").innerHTML = r.ok ? '<span class="pastille p-ok">Enregistré</span>' : `<span class="pastille p-ko">${esc(r.erreurs.join(" · "))}</span>`;
+  if (r.ok) chargerChaines();
+};
+
+async function chargerJournal() {
+  const j = await api("/api/journal");
+  const el = $("#journal"), enBas = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+  el.innerHTML = j.map((l) => `<div class="${l.niveau}">${new Date(l.ts * 1000).toLocaleString("fr-FR")}  ${esc(l.texte)}</div>`).join("");
+  if (enBas) el.scrollTop = el.scrollHeight;
+}
+
+document.querySelectorAll("nav a").forEach((a) => a.onclick = () => {
+  document.querySelectorAll("nav a").forEach((x) => x.classList.toggle("actif", x === a));
+  for (const o of ["chaines", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
+  if (a.dataset.onglet === "reglages") chargerReglages();
+  if (a.dataset.onglet === "journal") chargerJournal();
+});
+$("#recherche").oninput = afficherChaines;
+$("#problemes").onchange = afficherChaines;
+
+rafraichirEtat(); chargerChaines();
+setInterval(rafraichirEtat, 3000);
+setInterval(() => { if (!$("#onglet-journal").hidden) chargerJournal(); }, 4000);
+setInterval(chargerChaines, 60000);
+</script>
+</body>
+</html>

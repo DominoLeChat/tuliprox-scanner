@@ -1,0 +1,46 @@
+"""Point d'entrée : python -m scanner"""
+import logging
+import os
+import sys
+import threading
+
+from .base import Base
+from .fournisseur import lire_comptes
+from .moteur import Moteur
+from .reglages import DONNEES, Connexion, Reglages
+from .tuliprox import Tuliprox
+from .web import Journal, creer_serveur
+
+
+def main():
+    journal = Journal()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S", stream=sys.stdout)
+    logging.getLogger().addHandler(journal)
+    log = logging.getLogger("scanner")
+
+    cx = Connexion()
+    if not cx.tuliprox_utilisateur:
+        log.warning("TULIPROX_UTILISATEUR n'est pas défini : l'API de Tuliprox refusera probablement l'accès")
+    try:
+        comptes = lire_comptes(cx.source_yml, cx.comptes_json)
+    except (OSError, ValueError, KeyError) as e:
+        log.error("Impossible de lire les comptes du fournisseur (%s) : %s", cx.source_yml, e)
+        comptes = {}
+    for entree, liste in comptes.items():
+        log.info("Entrée %s : comptes %s", entree, ", ".join(c.nom for c in liste))
+
+    reglages = Reglages()
+    base = Base(os.path.join(DONNEES, "scanner.db"))
+    tp = Tuliprox(cx.tuliprox_url, cx.tuliprox_utilisateur, cx.tuliprox_mot_de_passe, cx.cible)
+    moteur = Moteur(cx, reglages, base, tp, comptes)
+
+    threading.Thread(target=moteur.surveiller, name="surveillance", daemon=True).start()
+    threading.Thread(target=moteur.planifier, name="planificateur", daemon=True).start()
+    serveur = creer_serveur(moteur, cx, reglages, journal)
+    log.info("Interface sur le port %d", cx.port)
+    serveur.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,540 @@
+"""Le moteur : planification, tests en arrière-plan, classement et envoi de l'ordre à Tuliprox."""
+import collections
+import copy
+import datetime as dt
+import json
+import logging
+import os
+import threading
+import time
+
+from . import classement
+from .mesure import mesurer, noter
+from .reglages import DONNEES
+from .tuliprox import ErreurTuliprox
+
+log = logging.getLogger("moteur")
+
+POIDS_COMPLET = 1.0
+POIDS_CONTROLE_OK = 0.3       # un contrôle réussi prouve seulement que la source démarre
+POIDS_CONTROLE_ECHEC = 1.0
+PAUSE_ENTRE_TESTS_S = 2.0     # le fournisseur libère la connexion
+REFRAICHIR_GROUPES_S = 1800
+DELAI_MIN_ENTRE_NUITS_H = 12  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
+
+
+class Travail:
+    def __init__(self, genre, libelle, total):
+        self.genre, self.libelle, self.total = genre, libelle, total
+        self.fait = 0
+        self.debut = time.time()
+        self.en_cours = {}
+        self.attente = None
+        self.stop = threading.Event()
+
+    def public(self):
+        return {"genre": self.genre, "libelle": self.libelle, "total": self.total, "fait": self.fait,
+                "debut": self.debut, "en_cours": list(self.en_cours.values()), "attente": self.attente}
+
+
+class _Coupure:
+    """Drapeau passé à la mesure : vrai si on arrête le travail ou si quelqu'un se met à regarder."""
+    def __init__(self, moteur, travail):
+        self.moteur, self.travail = moteur, travail
+
+    def is_set(self):
+        return self.travail.stop.is_set() or self.moteur.occupe
+
+
+class Moteur:
+    def __init__(self, connexion, reglages, base, tuliprox, comptes):
+        self.cx, self.reglages, self.base, self.tp, self.comptes = connexion, reglages, base, tuliprox, comptes
+        self.groupes = []
+        self.groupes_ts = 0
+        self.groupes_erreur = None
+        self.occupe = True             # prudence tant que l'état de Tuliprox n'est pas connu
+        self.spectateurs = None
+        self.connexions_tuliprox = None
+        self.tuliprox_erreur = None
+        self.derniere_activite = 0.0
+        self.travail = None
+        self.demandes = collections.deque()
+        self._verrou = threading.RLock()
+        self._a_appliquer = False
+        self._activite_depuis_sync = True
+        self._sante_precedente = None
+        self._derniere_sync = 0.0
+        self._demarre = time.time()
+        self.derniere_application = base.lire("derniere_application")
+        self._cache_classement = None
+
+    # == surveillance ============================================================================================
+    def surveiller(self):
+        while True:
+            try:
+                spect, conn = self.tp.etat()
+                self.spectateurs, self.connexions_tuliprox, self.tuliprox_erreur = spect, conn, None
+                occupe = spect > 0 or conn > 0
+            except ErreurTuliprox as e:
+                if self.tuliprox_erreur != str(e):
+                    log.warning("%s", e)
+                self.tuliprox_erreur = str(e)
+                occupe = True
+            if occupe:
+                self.derniere_activite = time.time()
+                self._activite_depuis_sync = True
+                if not self.occupe and self.travail:
+                    log.info("Quelqu'un regarde la TV : tests en pause")
+            self.occupe = occupe
+            time.sleep(2 if self.travail else 10)
+
+    def libre_depuis(self):
+        return 0 if self.occupe else time.time() - self.derniere_activite
+
+    # == groupes =================================================================================================
+    def charger_groupes(self):
+        try:
+            rep = self.tp.groupes()
+        except ErreurTuliprox as e:
+            self.groupes_erreur = str(e)
+            log.warning("Liste des chaînes indisponible : %s", e)
+            return False
+        groupes = []
+        for g in (rep or {}).get("groups", []):
+            membres = []
+            for m in g.get("members", []):
+                ref = m.get("member_ref") or {}
+                membres.append({"entree": ref.get("input") or m.get("input_name"), "stream_id": str(ref.get("stream_id")),
+                                "provider_id": m.get("provider_id") or ref.get("stream_id"), "titre": m.get("title", "")})
+            if membres:
+                groupes.append({"cle": g["key"], "origine": g.get("origin"), "vid": g.get("group_vid"),
+                                "nom": g.get("name") or g["key"], "theme": g.get("playlist_group") or "",
+                                "logo": g.get("logo") or "", "membres": membres})
+        groupes.sort(key=lambda g: g["nom"].lower())
+        with self._verrou:
+            self.groupes, self.groupes_ts, self.groupes_erreur = groupes, time.time(), None
+            self._cache_classement = None
+        log.info("%d chaînes, %d sources chargées depuis Tuliprox (cible %s)", len(groupes),
+                 sum(len(g["membres"]) for g in groupes), self.cx.cible)
+        return True
+
+    # == classement ==============================================================================================
+    def classement(self):
+        with self._verrou:
+            if self._cache_classement is not None:
+                return self._cache_classement
+            groupes = list(self.groupes)
+        obs = self.base.observations(avec_incidents=self.reglages.incidents_reels)
+        infos, derniers = self.base.dernieres_infos()
+        incidents = self.base.nb_incidents(time.time() - 7 * 86400)
+        res = {}
+        for g in groupes:
+            res[g["cle"]] = classement.classer_groupe(g["membres"], obs, infos, derniers, incidents, self.reglages)
+        with self._verrou:
+            self._cache_classement = res
+        return res
+
+    def invalider(self):
+        with self._verrou:
+            self._cache_classement = None
+            self._a_appliquer = True
+
+    # == mesure d'une source =====================================================================================
+    def _tester(self, travail, compte, membre, genre):
+        r = self.reglages
+        controle = genre == "controle"
+        url = compte.url_flux(membre["provider_id"])
+        m = mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
+                    rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
+                    sans_donnees_s=r.sans_donnees_s, arreter=_Coupure(self, travail))
+        note, verdict = noter(m, r.vitesse_min)
+        if note is None:
+            return None
+        poids = POIDS_COMPLET if not controle else (POIDS_CONTROLE_OK if note >= 0.99 else POIDS_CONTROLE_ECHEC)
+        self.base.ajouter_test(membre["entree"], membre["stream_id"], compte.nom, genre, note, poids, verdict, m.dict())
+        self.invalider()
+        niveau = logging.INFO if note >= 0.99 else logging.WARNING
+        log.log(niveau, "%s  %s [%s] : %s", "contrôle" if controle else "test", membre["titre"], compte.nom, verdict)
+        return note
+
+    def _attendre_libre(self, travail, echeance=None):
+        """Attend que personne ne regarde depuis `reprise_apres_min`. False si le travail doit s'arrêter."""
+        while True:
+            if travail.stop.is_set():
+                return False
+            if echeance and time.time() >= echeance:
+                return False
+            attente = self.reglages.reprise_apres_min * 60 - self.libre_depuis()
+            if not self.occupe and attente <= 0:
+                travail.attente = None
+                return True
+            if self.tuliprox_erreur:
+                travail.attente = "Tuliprox injoignable"
+            elif self.occupe and not self.spectateurs:
+                travail.attente = "Tuliprox utilise le fournisseur (probe_live activé ?)"
+            elif self.occupe:
+                travail.attente = "quelqu'un regarde la TV"
+            else:
+                travail.attente = f"reprise dans {int(attente // 60) + 1} min (visionnage récent)"
+            time.sleep(3)
+
+    def _comptes_pour(self, entree, genre):
+        comptes = self.comptes.get(entree) or []
+        if genre == "controle" and len(comptes) > 1:
+            return comptes[-1:]          # le compte de secours : Tuliprox utilise le principal en premier
+        return comptes
+
+    # == travaux =================================================================================================
+    def _membres_ordonnes(self, groupes, nuit):
+        prio = self.reglages.chaines_prioritaires_liste()
+        _infos, derniers = self.base.dernieres_infos()
+        maintenant = time.time()
+        vus, taches = set(), []
+        for g in groupes:
+            favori = any(p in g["nom"].lower() for p in prio)
+            for mb in g["membres"]:
+                cle = (mb["entree"], mb["stream_id"])
+                if cle in vus:
+                    continue
+                vus.add(cle)
+                d = derniers.get(cle)
+                dernier_complet = self._dernier_test_complet(cle)
+                if nuit and dernier_complet and maintenant - dernier_complet < DELAI_MIN_ENTRE_NUITS_H * 3600:
+                    continue
+                taches.append((0 if favori else 1, dernier_complet or 0, d["ts"] if d else 0, g["nom"], mb))
+        taches.sort(key=lambda t: t[:4])
+        return [t[4] for t in taches]
+
+    def _dernier_test_complet(self, cle):
+        if not hasattr(self, "_derniers_complets") or self._derniers_complets[0] < time.time() - 60:
+            lignes = self.base._ex("SELECT entree, stream_id, MAX(ts) FROM tests WHERE genre='complet' GROUP BY 1, 2")
+            self._derniers_complets = (time.time(), {(e, s): ts for e, s, ts in lignes})
+        return self._derniers_complets[1].get(cle)
+
+    def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None):
+        membres = self._membres_ordonnes(groupes, nuit)
+        libelle = {"nuit": "Analyse de nuit", "complet": "Analyse complète", "chaine": f"Analyse de {groupes[0]['nom']}"
+                   if groupes else "Analyse"}[genre_travail]
+        travail = Travail(genre_travail, libelle, len(membres))
+        if not membres:
+            log.info("%s : rien à tester", libelle)
+            return True
+        par_entree = collections.defaultdict(collections.deque)
+        for mb in membres:
+            par_entree[mb["entree"]].append(mb)
+        sans_compte = [e for e in par_entree if not self.comptes.get(e)]
+        for e in sans_compte:
+            log.warning("Aucun compte fournisseur pour l'entrée %s (source.yml) : %d sources ignorées", e,
+                        len(par_entree.pop(e)))
+        with self._verrou:
+            self.travail = travail
+        log.info("%s : %d sources à tester", libelle, len(membres))
+        verrou = threading.Lock()
+
+        def ouvrier(compte):
+            file = par_entree[compte.entree]
+            while True:
+                if not self._attendre_libre(travail, echeance):
+                    return
+                with verrou:
+                    if not file:
+                        return
+                    mb = file.popleft()
+                travail.en_cours[compte.nom] = {"compte": compte.nom, "source": mb["titre"], "depuis": time.time()}
+                try:
+                    note = self._tester(travail, compte, mb, "complet")
+                except Exception:          # une source ne doit pas arrêter l'analyse
+                    log.exception("Erreur pendant le test de %s", mb["titre"])
+                    note = 0
+                finally:
+                    travail.en_cours.pop(compte.nom, None)
+                if note is None:
+                    with verrou:
+                        file.appendleft(mb)
+                else:
+                    with verrou:
+                        travail.fait += 1
+                time.sleep(PAUSE_ENTRE_TESTS_S)
+
+        fils = [threading.Thread(target=ouvrier, args=(c,), daemon=True)
+                for e in par_entree for c in self._comptes_pour(e, "complet")]
+        for f in fils:
+            f.start()
+        dernier_envoi = time.time()
+        while any(f.is_alive() for f in fils):
+            time.sleep(2)
+            if self.reglages.application_auto and time.time() - dernier_envoi > 900:
+                self.appliquer_si_besoin()
+                dernier_envoi = time.time()
+        termine = travail.fait >= travail.total
+        with self._verrou:
+            self.travail = None
+        log.info("%s %s : %d/%d sources testées", libelle, "terminée" if termine else "arrêtée", travail.fait,
+                 travail.total)
+        return termine
+
+    def _controle_rapide(self, groupes):
+        prio = self.reglages.chaines_prioritaires_liste()
+        groupes = sorted(groupes, key=lambda g: (0 if any(p in g["nom"].lower() for p in prio) else 1, g["nom"]))
+        travail = Travail("controle", "Contrôle rapide", len(groupes))
+        with self._verrou:
+            self.travail = travail
+        log.info("Contrôle rapide : 1re source de %d chaînes", len(groupes))
+        changements = 0
+        for g in groupes:
+            deja = set()
+            for _essai in range(3):
+                ordre = self.classement().get(g["cle"]) or []
+                premiere = next((s for s in ordre if (s["entree"], s["stream_id"]) not in deja), None)
+                if premiere is None:
+                    break
+                comptes = self._comptes_pour(premiere["entree"], "controle")
+                if not comptes:
+                    break
+                note = None
+                while note is None:
+                    if not self._attendre_libre(travail):
+                        break
+                    travail.en_cours[comptes[0].nom] = {"compte": comptes[0].nom, "source": premiere["titre"],
+                                                         "depuis": time.time()}
+                    try:
+                        note = self._tester(travail, comptes[0], premiere, "controle")
+                    except Exception:
+                        log.exception("Erreur pendant le contrôle de %s", premiere["titre"])
+                        note = 0
+                    finally:
+                        travail.en_cours.pop(comptes[0].nom, None)
+                    time.sleep(PAUSE_ENTRE_TESTS_S)
+                if travail.stop.is_set():
+                    break
+                deja.add((premiere["entree"], premiere["stream_id"]))
+                if note and note >= 0.99:
+                    break
+                changements += 1
+                log.warning("%s : la 1re source ne démarre pas, essai de la suivante", g["nom"])
+            if travail.stop.is_set():
+                break
+            travail.fait += 1
+        termine = travail.fait >= travail.total
+        with self._verrou:
+            self.travail = None
+        self.base.ecrire("dernier_controle", time.time())
+        log.info("Contrôle rapide %s : %d chaînes, %d remplacement(s) de 1re source", "terminé" if termine else "arrêté",
+                 travail.fait, changements)
+        return termine
+
+    # == pannes vues par Tuliprox ================================================================================
+    def synchroniser_sante(self, force=False):
+        if not self.reglages.incidents_reels and not force:
+            return
+        if not force and not self._activite_depuis_sync and self._sante_precedente is not None:
+            return
+        self._activite_depuis_sync = False
+        etat = {}
+        for g in list(self.groupes):
+            if g.get("vid") is None:
+                continue
+            try:
+                sante = self.tp.sante(g["vid"])
+            except ErreurTuliprox as e:
+                if e.statut == 404:
+                    continue
+                log.debug("santé %s : %s", g["nom"], e)
+                return
+            for m in sante.get("members", []):
+                ref = m.get("member_ref") or {}
+                etat[(ref.get("input"), str(ref.get("stream_id")))] = (int(m.get("failure_streak") or 0),
+                                                                       m.get("circuit") or "", m.get("title", ""))
+        nouveaux = 0
+        if self._sante_precedente is not None:
+            for cle, (serie, circuit, titre) in etat.items():
+                avant = self._sante_precedente.get(cle, (0, "", ""))
+                if serie > avant[0] or (circuit == "open" and avant[1] != "open"):
+                    detail = (f"panne pendant un visionnage (série de {serie})" if serie > avant[0]
+                              else "mise en pause par Tuliprox")
+                    self.base.ajouter_incident(cle[0], cle[1], detail)
+                    log.warning("Panne réelle : %s — %s", titre, detail)
+                    nouveaux += 1
+        self._sante_precedente = etat
+        self._derniere_sync = time.time()
+        if nouveaux:
+            self.invalider()
+
+    # == envoi de l'ordre à Tuliprox =============================================================================
+    def appliquer_si_besoin(self, force=False):
+        if not force and (not self._a_appliquer or not self.reglages.application_auto or self.occupe):
+            return None
+        return self.appliquer()
+
+    def _nouvelles_corrections(self, actuelles):
+        ordre = self.classement()
+        neuves = copy.deepcopy(actuelles) if actuelles else {"target": self.cx.cible}
+        neuves["target"] = self.cx.cible
+        auto = {c["auto_key"]: c for c in neuves.get("auto_overrides", [])}
+        manuels = {m["id"]: m for m in neuves.get("groups", [])}
+        ignores = 0
+        for g in self.groupes:
+            sources = ordre.get(g["cle"])
+            if not sources:
+                continue
+            refs = [{"input": s["entree"], "stream_id": s["stream_id"]} for s in sources]
+            if g["origine"] == "Manual":
+                mg = manuels.get(g["cle"])
+                if mg is None or not all(set(x) <= {"input", "stream_id"} and x.get("stream_id")
+                                         for x in mg.get("members", [])):
+                    ignores += 1
+                    continue
+                connus = {(x["input"], str(x["stream_id"])) for x in mg["members"]}
+                mg["members"] = [r for r in refs if (r["input"], r["stream_id"]) in connus]
+                mg["policy"] = "priority"
+            else:
+                entree = auto.get(g["cle"])
+                if entree is None:
+                    entree = {"auto_key": g["cle"]}
+                    neuves.setdefault("auto_overrides", []).append(entree)
+                    auto[g["cle"]] = entree
+                entree["policy"] = "priority"
+                entree["order"] = refs
+        if ignores:
+            log.info("%d groupe(s) manuel(s) à sélecteurs laissé(s) tel(s) quel(s)", ignores)
+        return neuves
+
+    def appliquer(self):
+        if not self.groupes:
+            return {"ok": False, "message": "liste des chaînes pas encore chargée"}
+        with self._verrou:
+            self._a_appliquer = False
+        for essai in range(2):
+            try:
+                actuel = self.tp.corrections()
+                etag, actuelles = actuel.get("etag"), actuel.get("overrides") or {}
+                sauvegarde = os.path.join(DONNEES, "sauvegarde-ordre-avant-scanner.json")
+                if not os.path.exists(sauvegarde):
+                    with open(sauvegarde, "w", encoding="utf-8") as f:
+                        json.dump(actuel, f, ensure_ascii=False, indent=2)
+                neuves = self._nouvelles_corrections(actuelles)
+                if neuves == actuelles:
+                    resultat = {"ok": True, "message": "ordre déjà à jour dans Tuliprox", "ts": time.time()}
+                    break
+                rep = self.tp.enregistrer_corrections(etag, neuves) or {}
+                if not rep.get("hot_applied"):
+                    try:
+                        self.tp.mise_a_jour_cible()
+                        msg = "ordre enregistré ; mise à jour de la liste lancée dans Tuliprox"
+                    except ErreurTuliprox as e:
+                        msg = f"ordre enregistré, mais la mise à jour de la liste a échoué : {e}"
+                else:
+                    msg = "ordre appliqué dans Tuliprox (sans redémarrage)"
+                resultat = {"ok": True, "message": msg, "ts": time.time()}
+                log.info("%s", msg)
+                break
+            except ErreurTuliprox as e:
+                if e.statut == 409 and essai == 0:
+                    continue
+                detail = e.corps if isinstance(e.corps, (list, dict)) else str(e)
+                resultat = {"ok": False, "message": f"Tuliprox a refusé l'ordre : {json.dumps(detail, ensure_ascii=False)[:400]}",
+                            "ts": time.time()}
+                log.error("%s", resultat["message"])
+                with self._verrou:
+                    self._a_appliquer = True
+                break
+        self.derniere_application = resultat
+        self.base.ecrire("derniere_application", resultat)
+        return resultat
+
+    # == planning ================================================================================================
+    def _nuit(self, maintenant=None):
+        """(dans la plage de nuit ?, identifiant de la nuit, échéance en timestamp)."""
+        maintenant = maintenant or dt.datetime.now()
+        h1, m1 = map(int, self.reglages.nuit_debut.split(":"))
+        h2, m2 = map(int, self.reglages.nuit_fin.split(":"))
+        debut = maintenant.replace(hour=h1, minute=m1, second=0, microsecond=0)
+        fin = maintenant.replace(hour=h2, minute=m2, second=0, microsecond=0)
+        if fin <= debut:                         # la plage passe minuit
+            if maintenant < fin:
+                debut -= dt.timedelta(days=1)
+            else:
+                fin += dt.timedelta(days=1)
+        dedans = debut <= maintenant < fin
+        return dedans, debut.date().isoformat(), fin.timestamp()
+
+    def prochaines_echeances(self):
+        maintenant = dt.datetime.now()
+        dedans, _id, _fin = self._nuit(maintenant)
+        h1, m1 = map(int, self.reglages.nuit_debut.split(":"))
+        prochaine_nuit = maintenant.replace(hour=h1, minute=m1, second=0, microsecond=0)
+        if prochaine_nuit <= maintenant:
+            prochaine_nuit += dt.timedelta(days=1)
+        dernier = max(self.base.lire("dernier_controle", 0) or 0, self.base.lire("dernier_complet", 0) or 0)
+        controle = dernier + self.reglages.controle_intervalle_h * 3600
+        return {"nuit": prochaine_nuit.timestamp() if self.reglages.analyse_nuit else None,
+                "nuit_en_cours": dedans,
+                "controle": max(controle, time.time()) if self.reglages.controle_jour else None}
+
+    def demander(self, genre, cle=None):
+        if genre == "stop":
+            self.demandes.clear()
+            t = self.travail
+            if t:
+                t.stop.set()
+                log.info("Arrêt demandé")
+            return "arrêt demandé" if t else "rien en cours"
+        if genre == "appliquer":
+            return self.appliquer()["message"]
+        if genre == "actualiser":
+            return "liste rechargée" if self.charger_groupes() else self.groupes_erreur
+        if genre == "chaine" and not any(g["cle"] == cle for g in self.groupes):
+            return "chaîne inconnue"
+        self.demandes.append((genre, cle))
+        return "ajouté à la file" if self.travail else "démarré"
+
+    def planifier(self):
+        while True:
+            try:
+                self._tour()
+            except Exception:
+                log.exception("Erreur du planificateur")
+                time.sleep(30)
+            time.sleep(5)
+
+    def _tour(self):
+        if time.time() - self.groupes_ts > REFRAICHIR_GROUPES_S or not self.groupes:
+            if not self.charger_groupes():
+                time.sleep(25)
+                return
+        if time.time() - self._derniere_sync > 900 or (self._activite_depuis_sync and not self.occupe):
+            self.synchroniser_sante()
+        self.appliquer_si_besoin()
+
+        if self.demandes:
+            genre, cle = self.demandes.popleft()
+            if genre == "complet":
+                if self._analyse_complete("complet", self.groupes):
+                    self.base.ecrire("dernier_complet", time.time())
+            elif genre == "controle":
+                self._controle_rapide(self.groupes)
+            elif genre == "chaine":
+                self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
+            self.appliquer_si_besoin()
+            return
+
+        r = self.reglages
+        dedans, id_nuit, fin_nuit = self._nuit()
+        if r.analyse_nuit and dedans and self.base.lire("nuit_faite") != id_nuit:
+            if self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit):
+                self.base.ecrire("dernier_complet", time.time())
+                self.base.ecrire("nuit_faite", id_nuit)
+            elif time.time() >= fin_nuit:
+                self.base.ecrire("nuit_faite", id_nuit)
+            self.appliquer_si_besoin()
+            return
+        if r.analyse_au_demarrage and not getattr(self, "_demarrage_fait", False):
+            self._demarrage_fait = True
+            if time.time() - (self.base.lire("dernier_complet", 0) or 0) > 86400:
+                log.info("Analyse au démarrage (dernière analyse complète il y a plus de 24 h)")
+                self.demandes.append(("complet", None))
+                return
+        echeances = self.prochaines_echeances()
+        if r.controle_jour and not dedans and echeances["controle"] and time.time() >= echeances["controle"] - 1:
+            self._controle_rapide(self.groupes)
+            self.appliquer_si_besoin()
