@@ -92,18 +92,42 @@ def analyser(points, fin_s, rafale_max_s=30.0, avance_s=AVANCE_LECTEUR_S, relanc
     duree = fin_s - fin_rafale
     if duree >= 5:
         res["vitesse_moy"] = round((_media_a(points, fin_s) - _media_a(points, fin_rafale)) / duree, 3)
+        # Pire vitesse sur ~15 s, mesurée d'une arrivée de données à une autre : beaucoup de fournisseurs livrent
+        # le flux par segments de quelques secondes, une fenêtre fixe tomberait entre deux segments et sous-estimerait.
+        arrivees, m_prec = [], None
+        for t, m in points:
+            if m_prec is None or m > m_prec:
+                arrivees.append((t, m))
+            m_prec = m
+        arrivees = [a for a in arrivees if a[0] >= fin_rafale]
         fenetre = min(fenetre_s, duree)
-        pire, t = None, fin_rafale + fenetre
-        while t <= fin_s + 1e-6:
-            v = (_media_a(points, t) - _media_a(points, t - fenetre)) / fenetre
+        pire, j = None, 0
+        for i, (ti, mi) in enumerate(arrivees):
+            j = max(j, i + 1)
+            while j < len(arrivees) and arrivees[j][0] - ti < fenetre:
+                j += 1
+            if j < len(arrivees):
+                tj, mj = arrivees[j]
+                v = (mj - mi) / (tj - ti)
+            elif fin_s - ti >= fenetre:
+                v = (_media_a(points, fin_s) - mi) / (fin_s - ti)     # plus rien n'arrive jusqu'à la fin
+            else:
+                break
             pire = v if pire is None else min(pire, v)
-            t += 1.0
+        if pire is None:
+            pire = res["vitesse_moy"]
         res["vitesse_min"] = round(pire, 3)
-    # lecteur simulé : il démarre à la fin de la rafale avec `avance_s` secondes d'avance et lit en temps réel
-    m_b = _media_a(points, fin_rafale)
-    lecture = max(0.0, m_b - avance_s)
-    en_lecture, debut_gel, t_prec, m_prec = True, None, fin_rafale, m_b
-    evenements = [(t, m) for t, m in points if t > fin_rafale] + [(fin_s, None)]
+    # lecteur simulé : il démarre dès qu'il a `avance_s` secondes de vidéo (la rafale du début lui fait une
+    # réserve, comme avec Tuliprox), lit en temps réel et repart après un gel quand il a `relance_s` d'avance
+    depart = next(((t, m) for t, m in points if m >= avance_s), None)
+    if depart is None:
+        res["gel_total_s"] = round(res["gel_total_s"], 1)
+        return res
+    fin_rafale_sim = depart[0]
+    m_b = depart[1]
+    lecture = 0.0
+    en_lecture, debut_gel, t_prec, m_prec = True, None, fin_rafale_sim, m_b
+    evenements = [(t, m) for t, m in points if t > fin_rafale_sim] + [(fin_s, None)]
     for t, m in evenements:
         if en_lecture:
             # la vidéo disponible reste m_prec jusqu'à t : le lecteur la rattrape-t-il avant ?

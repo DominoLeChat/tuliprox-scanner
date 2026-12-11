@@ -31,10 +31,23 @@ class TestAnalyse(unittest.TestCase):
         self.assertGreaterEqual(r["gels"], 1)
 
     def test_pause(self):
-        r = analyser(courbe(1.0, pause=(30, 10)), 60)
+        r = analyser(courbe(1.0, pause=(30, 15)), 60)
         self.assertGreaterEqual(r["gels"], 1)
         self.assertGreater(r["gel_total_s"], 5)
         self.assertLess(r["vitesse_min"], 0.5)
+
+    def test_segments(self):
+        """Fournisseur qui livre des segments de 4,2 s d'un coup : ni lent, ni gel."""
+        pts, t, m, prochain = [], 1.0, 8.0, 1.0
+        while t <= 60:
+            if t >= prochain + 4.2:
+                prochain += 4.2
+                m += 4.2
+            pts.append((t, m))
+            t += 0.5
+        r = analyser(pts, 60)
+        self.assertGreaterEqual(r["vitesse_min"], 0.9)
+        self.assertEqual(r["gels"], 0)
 
     def test_rafale_detectee(self):
         pts = [(1.0, 0.0)] + [(1.0 + 0.5 * i, 5.0 * i) for i in range(1, 7)] + \

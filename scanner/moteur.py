@@ -19,6 +19,8 @@ POIDS_COMPLET = 1.0
 POIDS_CONTROLE_OK = 0.3       # un contrôle réussi prouve seulement que la source démarre
 POIDS_CONTROLE_ECHEC = 1.0
 PAUSE_ENTRE_TESTS_S = 2.0     # le fournisseur libère la connexion
+NOTE_APRES_2E_ESSAI = 0.9     # Tuliprox réessaie aussi : le spectateur attend juste quelques secondes de plus
+ENVOI_PENDANT_ANALYSE_S = 120  # pendant une analyse, l'ordre est envoyé à Tuliprox au plus toutes les 2 min
 REFRAICHIR_GROUPES_S = 1800
 DELAI_MIN_ENTRE_NUITS_H = 12  # la nuit suivante ne reteste pas ce qui l'a été depuis moins de 12 h
 
@@ -68,6 +70,17 @@ class Moteur:
         self.derniere_application = base.lire("derniere_application")
         self._cache_classement = None
         self._renoter_lentes()
+        self._oublier_vitesses_v1()
+
+    def _oublier_vitesses_v1(self):
+        """Les premières versions sous-estimaient la vitesse des flux livrés par segments : ces verdicts sont oubliés."""
+        if self.base.lire("mesure_v2"):
+            return
+        n = len(self.base._ex("SELECT id FROM tests WHERE verdict LIKE 'trop lente%' OR verdict LIKE '%gel(s)%'"))
+        self.base._ex("DELETE FROM tests WHERE verdict LIKE 'trop lente%' OR verdict LIKE '%gel(s)%'")
+        self.base.ecrire("mesure_v2", True)
+        if n:
+            log.info("%d test(s) « trop lente » ou « gel » de l'ancienne mesure oublié(s) : ils seront refaits", n)
 
     def _renoter_lentes(self):
         """Les tests « trop lente » d'avant la note graduée valaient tous 0,3 : on les renote d'après leur vitesse."""
@@ -159,12 +172,30 @@ class Moteur:
         r = self.reglages
         controle = genre == "controle"
         url = compte.url_flux(membre["provider_id"])
-        m = mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
-                    rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
-                    sans_donnees_s=r.sans_donnees_s, arreter=_Coupure(self, travail))
+        coupure = _Coupure(self, travail)
+
+        def mesure():
+            return mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
+                           rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
+                           sans_donnees_s=r.sans_donnees_s, arreter=coupure)
+
+        m = mesure()
         note, verdict = noter(m, r.vitesse_min)
         if note is None:
             return None
+        if m.erreur:
+            # comme Tuliprox (same_source_retries) : un 2e essai avant de déclarer la source en panne
+            premiere_erreur = m.erreur
+            time.sleep(3)
+            m = mesure()
+            note, verdict = noter(m, r.vitesse_min)
+            if note is None:
+                return None
+            if m.erreur:
+                verdict = f"{premiere_erreur} (2 essais)"
+            else:
+                note = min(note, NOTE_APRES_2E_ESSAI)
+                verdict = f"{verdict}, au 2e essai (1er : {premiere_erreur})"
         poids = POIDS_COMPLET if not controle else (POIDS_CONTROLE_OK if note >= 0.99 else POIDS_CONTROLE_ECHEC)
         self.base.ajouter_test(membre["entree"], membre["stream_id"], compte.nom, genre, note, poids, verdict, m.dict())
         self.invalider()
@@ -244,6 +275,7 @@ class Moteur:
             self.travail = travail
         log.info("%s : %d sources à tester", libelle, len(membres))
         verrou = threading.Lock()
+        un_a_la_fois = threading.Lock() if not self.reglages.comptes_en_parallele else None
 
         def ouvrier(compte):
             file = par_entree[compte.entree]
@@ -256,7 +288,11 @@ class Moteur:
                     mb = file.popleft()
                 travail.en_cours[compte.nom] = {"compte": compte.nom, "source": mb["titre"], "depuis": time.time()}
                 try:
-                    note = self._tester(travail, compte, mb, "complet")
+                    if un_a_la_fois:
+                        with un_a_la_fois:
+                            note = self._tester(travail, compte, mb, "complet")
+                    else:
+                        note = self._tester(travail, compte, mb, "complet")
                 except Exception:          # une source ne doit pas arrêter l'analyse
                     log.exception("Erreur pendant le test de %s", mb["titre"])
                     note = 0
@@ -277,7 +313,7 @@ class Moteur:
         dernier_envoi = time.time()
         while any(f.is_alive() for f in fils):
             time.sleep(2)
-            if self.reglages.application_auto and time.time() - dernier_envoi > 900:
+            if self.reglages.application_auto and time.time() - dernier_envoi > ENVOI_PENDANT_ANALYSE_S:
                 self.appliquer_si_besoin()
                 dernier_envoi = time.time()
         termine = travail.fait >= travail.total

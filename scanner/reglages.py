@@ -34,6 +34,8 @@ DEFINITIONS = [
     ("reprise_apres_min", 15, 1, 240, "Reprise après un visionnage (min)",
      "Délai sans spectateur avant de reprendre les tests (zapping, pause pub…)."),
     ("Mesure", None, None, None, None, None),
+    ("comptes_en_parallele", True, None, None, "Tester les deux comptes en même temps",
+     "Deux fois plus rapide. À décocher si vous soupçonnez votre connexion de ralentir les tests."),
     ("observation_s", 40, 15, 300, "Durée d'observation par source (s)",
      "Après la rafale de démarrage du fournisseur. Plus long = plus fiable, mais analyse plus longue."),
     ("controle_s", 20, 10, 60, "Durée d'un contrôle rapide (s)", None),

@@ -11,7 +11,7 @@ chaud, sans redémarrage.
 
 | Quand | Quoi |
 |---|---|
-| Chaque nuit (01:00–06:30 par défaut) | **Analyse complète** : chaque source est lue ~40 s chez le fournisseur, sur tous les comptes en parallèle. Ce qui n'est pas fini reprend la nuit suivante. |
+| Chaque nuit (01:00–06:30 par défaut) | **Analyse complète** : chaque source est lue ~40 s chez le fournisseur, sur tous les comptes en parallèle (réglable). Une erreur de connexion est réessayée une fois, comme le fait Tuliprox. L’ordre est envoyé à Tuliprox toutes les 2 min pendant l’analyse. |
 | En journée, toutes les 3 h | **Contrôle rapide** : la 1re source de chaque chaîne est lue 20 s, sur le compte de secours seulement. Si elle ne démarre pas, la suivante est essayée et passe devant. |
 | Au démarrage du conteneur | Analyse complète si la dernière date de plus de 24 h. |
 | À la demande | Boutons dans l'interface : analyse complète, contrôle rapide, une seule chaîne, recommencer l'analyse depuis le début, tout réinitialiser (efface l'historique des tests). |
