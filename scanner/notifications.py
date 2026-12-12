@@ -2,12 +2,14 @@
 import html
 import json
 import logging
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 
 log = logging.getLogger("notifications")
+API_TELEGRAM = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 
 # évènement -> (réglage qui l'active, libellé pour le journal)
 EVENEMENTS = {
@@ -43,7 +45,7 @@ class Notifications:
         for chat in self._chats():
             corps = json.dumps({"chat_id": chat, "text": texte, "parse_mode": "HTML",
                                 "disable_web_page_preview": True}).encode()
-            req = urllib.request.Request(f"https://api.telegram.org/bot{jeton}/sendMessage", data=corps,
+            req = urllib.request.Request(f"{API_TELEGRAM}/bot{jeton}/sendMessage", data=corps,
                                          headers={"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=15) as rep:

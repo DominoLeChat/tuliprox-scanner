@@ -118,7 +118,7 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                 if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser", "recommencer",
                                  "reinitialiser", "serveurs", "lever_pause", "tester_notif"):
                     return self._json({"erreur": "action inconnue"}, 400)
-                self._json({"message": moteur.demander(genre, corps.get("cle"))})
+                self._json({"message": moteur.demander(genre, corps.get("cle"), bool(corps.get("force")))})
             else:
                 self._json({"erreur": "introuvable"}, 404)
 
@@ -145,6 +145,7 @@ def etat(moteur, connexion):
         "serveurs": _resume_serveurs(moteur),
         "garde": moteur.garde.public(),
         "urgences": [{"cle": k, **v} for k, v in list(moteur.urgences.items())],
+        "tests_immediats": [{"cle": k, "nom": moteur._nom(k), "force": f} for k, f in list(moteur.tests_immediats.items())],
         "comptes_info": {k: {c: v.get(c) for c in ("ok", "expiration", "statut", "erreur", "ts", "max_connexions")}
                          for k, v in (moteur.base.lire("comptes_info", {}) or {}).items()},
         "notifications": moteur.notif.configuree(),

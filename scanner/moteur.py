@@ -54,6 +54,7 @@ class Travail:
         self.live = None              # détail en direct (comparaison des serveurs)
         self.reprise_min = None       # délai sans spectateur avant de tester (None = réglage général)
         self.preemptible = False      # une réparation urgente peut interrompre ce travail
+        self.force = False            # test demandé à la main « quand même » : on n'attend pas que la TV soit libre
         self.stop = threading.Event()
 
     def _avancer(self):
@@ -122,7 +123,7 @@ class _Coupure:
         self.moteur, self.travail = moteur, travail
 
     def is_set(self):
-        return self.travail.stop.is_set() or self.moteur.occupe
+        return self.travail.stop.is_set() or (self.moteur.occupe and not self.travail.force)
 
 
 class Moteur:
@@ -151,6 +152,7 @@ class Moteur:
         self.garde.sur_pause = lambda cle, minutes, raison: self.notif.envoyer(
             "pause", f"⏸️ <b>Pause de sécurité</b> pour {esc(cle)} : {minutes} min\n{esc(raison)}")
         self.urgences = collections.OrderedDict()     # chaînes à réparer : clé -> {ts, detail, titre}
+        self.tests_immediats = collections.OrderedDict()  # « Tester » cliqué : clé -> forcer même si on regarde
         self._reparees = {}
         self.version = None
         self._tuliprox_ko_depuis = None
@@ -301,11 +303,14 @@ class Moteur:
             while True:
                 if travail.stop.is_set():
                     return False
+                if travail.force:
+                    travail.attente = None
+                    return True
                 if echeance and time.time() >= echeance:
                     return False
                 delai_min = travail.reprise_min if travail.reprise_min is not None else self.reglages.reprise_apres_min
                 attente = delai_min * 60 - self.libre_depuis()
-                if travail.preemptible and self.urgences:
+                if travail.preemptible and self._priorite_en_attente():
                     return True                     # l'ouvrier s'arrête pour laisser passer la réparation
                 if not self.occupe and attente <= 0:
                     travail.attente = None
@@ -376,7 +381,7 @@ class Moteur:
         return dict(en_cours, faits=faits, total=len(membres))
 
     def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False, libelle=None,
-                          reprise_min=None):
+                          reprise_min=None, force=False):
         membres = self._membres_ordonnes(groupes, nuit)
         libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète",
                               "chaine": f"Analyse de {groupes[0]['nom']}" if groupes else "Analyse"}[genre_travail]
@@ -402,6 +407,7 @@ class Moteur:
                           estime_s=(r.observation_s + 12) / (nb_comptes if r.comptes_en_parallele else 1))
         travail.fait = travail.fait_depart = deja
         travail.reprise_min = reprise_min
+        travail.force = force
         if not membres:
             log.info("%s : rien à tester", libelle)
             if genre_travail == "complet":
@@ -428,7 +434,7 @@ class Moteur:
             while True:
                 if not self._attendre_libre(travail, echeance):
                     return
-                if preemptible and self.urgences:       # une chaîne à réparer passe avant
+                if preemptible and self._priorite_en_attente():   # réparation ou test demandé : passe avant
                     return
                 with verrou:
                     if not file:
@@ -476,9 +482,9 @@ class Moteur:
         termine = travail.fait >= travail.total
         with self._verrou:
             self.travail = None
-        if not termine and preemptible and self.urgences and not travail.stop.is_set():
-            log.info("%s mise de côté pour réparer %s ; elle reprendra ensuite", libelle,
-                     ", ".join(u["nom"] for u in self.urgences.values()))
+        if not termine and preemptible and self._priorite_en_attente() and not travail.stop.is_set():
+            noms = [u["nom"] for u in self.urgences.values()] + [self._nom(c) for c in self.tests_immediats]
+            log.info("%s mise de côté pour %s ; elle reprendra ensuite", libelle, ", ".join(noms))
             if genre_travail == "complet":
                 self.demandes.appendleft(("complet", None))
             return False
@@ -488,7 +494,7 @@ class Moteur:
                 self.base.ecrire("analyse_en_cours", None)
             elif en_cours and travail.stop.is_set():
                 self.base.ecrire("analyse_en_cours", dict(en_cours, arretee=True))   # pas de reprise automatique
-        log.info("%s %s : %d/%d sources testées", libelle, "terminée" if termine else "arrêtée", travail.fait,
+        log.info("%s %s : %d/%d sources testées", libelle, ("terminé" if termine else "arrêté") + ("" if libelle.startswith("Test ") else "e"), travail.fait,
                  travail.total)
         return termine
 
@@ -841,6 +847,26 @@ class Moteur:
                     log.info("%s : réparation prévue dès que la TV est libre depuis %d min", g["nom"],
                              self.reglages.reparation_apres_min)
 
+    def _priorite_en_attente(self):
+        return bool(self.urgences or self.tests_immediats)
+
+    def _nom(self, cle):
+        return next((g["nom"] for g in self.groupes if g["cle"] == cle), cle)
+
+    def _tester_maintenant(self, cle):
+        force = self.tests_immediats.get(cle, False)
+        groupe = next((g for g in self.groupes if g["cle"] == cle), None)
+        if not groupe:
+            self.tests_immediats.pop(cle, None)
+            return
+        try:
+            self._analyse_complete("chaine", [groupe], libelle=f"Test de {groupe['nom']}", reprise_min=0,
+                                   force=force)
+        finally:
+            self.tests_immediats.pop(cle, None)
+        self.invalider()
+        self.appliquer_si_besoin()
+
     def _reparer(self, cle):
         info = self.urgences.get(cle)
         groupe = next((g for g in self.groupes if g["cle"] == cle), None)
@@ -1066,7 +1092,7 @@ class Moteur:
                 "nuit_en_cours": dedans,
                 "controle": max(controle, time.time()) if self.reglages.controle_jour else None}
 
-    def demander(self, genre, cle=None):
+    def demander(self, genre, cle=None, force=False):
         if genre == "stop":
             self.demandes.clear()
             t = self.travail
@@ -1096,8 +1122,16 @@ class Moteur:
             return "liste rechargée" if self.charger_groupes() else self.groupes_erreur
         if genre == "serveurs" and not serveurs.lire_urls(self.reglages.serveurs):
             return "ajoutez d'abord les URL du fournisseur dans Réglages › Serveurs"
-        if genre == "chaine" and not any(g["cle"] == cle for g in self.groupes):
-            return "chaîne inconnue"
+        if genre == "chaine":
+            if not any(g["cle"] == cle for g in self.groupes):
+                return "chaîne inconnue"
+            # passe devant la file et l'analyse en cours, sans le délai après un visionnage
+            self.tests_immediats[cle] = bool(force) or self.tests_immediats.get(cle, False)
+            if force and self.occupe:
+                return f"test de {self._nom(cle)} tout de suite, même si quelqu'un regarde"
+            if self.occupe:
+                return f"test de {self._nom(cle)} dès que personne ne regarde"
+            return f"test de {self._nom(cle)} tout de suite"
         self.demandes.append((genre, cle))
         return "ajouté à la file" if self.travail else "démarré"
 
@@ -1119,9 +1153,16 @@ class Moteur:
             self.synchroniser_sante()
         self.appliquer_si_besoin()
 
+        if self.tests_immediats:
+            cle = next(iter(self.tests_immediats))
+            if self.tests_immediats[cle] or not self.occupe:
+                self._tester_maintenant(cle)
+                return
         if self.urgences and not self.occupe:
             self._reparer(next(iter(self.urgences)))
             return
+        if self._priorite_en_attente():
+            return              # quelqu'un regarde : on garde la place pour le test ou la réparation
 
         if self.demandes:
             genre, cle = self.demandes.popleft()

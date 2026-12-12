@@ -122,9 +122,9 @@
     <div class="carte">
       <form id="form-reglages" onsubmit="return false"></form>
       <div id="avance" hidden>
-        <div class="action-av"><div><b>Appliquer l'ordre maintenant</b><div class="doux petit-texte">Envoie tout de suite le classement à Tuliprox (normalement automatique).</div></div><div><button onclick="action('appliquer')">Appliquer</button></div></div>
-        <div class="action-av"><div><b>Recharger la liste des chaînes</b><div class="doux petit-texte">Après un changement de chaînes ou de groupes dans Tuliprox (sinon toutes les 30 min).</div></div><div><button onclick="action('actualiser')">Recharger</button></div></div>
-        <div class="action-av"><div><b>Lever la pause de sécurité</b><div class="doux petit-texte">Reprend tout de suite les tests d'un compte mis en pause après des refus du fournisseur. À n'utiliser que si vous savez pourquoi il refusait.</div></div><div><button onclick="action('lever_pause')">Lever la pause</button></div></div>
+        <div class="action-av"><div><b>Appliquer l'ordre maintenant</b><div class="doux petit-texte">Envoie tout de suite le classement à Tuliprox (normalement automatique).</div></div><div><button onclick="window.action('appliquer')">Appliquer</button></div></div>
+        <div class="action-av"><div><b>Recharger la liste des chaînes</b><div class="doux petit-texte">Après un changement de chaînes ou de groupes dans Tuliprox (sinon toutes les 30 min).</div></div><div><button onclick="window.action('actualiser')">Recharger</button></div></div>
+        <div class="action-av"><div><b>Lever la pause de sécurité</b><div class="doux petit-texte">Reprend tout de suite les tests d'un compte mis en pause après des refus du fournisseur. À n'utiliser que si vous savez pourquoi il refusait.</div></div><div><button onclick="window.action('lever_pause')">Lever la pause</button></div></div>
         <div class="action-av"><div><b>Recommencer l'analyse depuis le début</b><div class="doux petit-texte">Abandonne l'analyse en cours ou interrompue et reteste toutes les sources. L'historique est gardé.</div></div><div><button onclick="recommencer()">Recommencer</button></div></div>
         <div class="action-av"><div><b>Tout réinitialiser</b><div class="doux petit-texte">Efface l'historique des tests et des pannes, puis relance une analyse complète. Les réglages sont gardés.</div></div><div><button class="danger" onclick="reinitialiser()">Tout réinitialiser…</button></div></div>
         <div class="action-av"><div><b>Connexion</b><div class="doux petit-texte">Variables d'environnement du conteneur.</div></div><div class="doux petit-texte" id="connexion"></div></div>
@@ -142,7 +142,7 @@
       regarde. Si la 1re URL change, une analyse complète est relancée. Les URL se règlent dans <a href="#" id="vers-reglages">Réglages › Serveurs</a> ; les comptes sont ceux
       de Tuliprox.</p>
       <div id="serveurs-prerequis" class="petit-texte"></div>
-      <div class="boutons"><button class="principal" onclick="action('serveurs')">Comparer les serveurs maintenant</button></div>
+      <div class="boutons"><button class="principal" onclick="window.action('serveurs')">Comparer les serveurs maintenant</button></div>
       <div class="message doux" id="msg-serveurs"></div>
     </div>
     <div id="serveurs-bilan"></div>
@@ -241,7 +241,7 @@ async function rafraichirEtat() {
         <b>${esc(t.libelle)}</b><span class="n">${t.fait}/${t.total} · ${p} %</span>
         ${t.reste_s != null && !t.en_pause ? `<span class="doux">reste environ ${duree(t.reste_s)} · fin vers ${finVers(t.reste_s)}</span>` : ""}
         ${t.attente ? `<span class="pastille p-moyen">en attente : ${esc(t.attente)}</span>` : ""}
-        <button class="petit" onclick="action('stop')" style="margin-left:auto">Arrêter</button></div>
+        <button class="petit" onclick="window.action('stop')" style="margin-left:auto">Arrêter</button></div>
       <div class="barre"><div style="width:${p}%"></div></div>
       <div class="doux petit-texte">${cours ? "En test : " + cours : "&nbsp;"}</div>
       ${t.genre === "serveurs" ? direct(t.live) : ""}`;
@@ -258,11 +258,17 @@ async function rafraichirEtat() {
       reinitialiser: "réinitialisation"}[f.genre] || f.genre)).join(", ")}</div>` : "";
   const pauses = e.garde.pauses.map((p) => `<div style="margin-top:8px"><span class="pastille p-moyen">Pause de sécurité :
       ${esc(p.compte)} jusqu'à ${quand(p.jusqua)}</span> <span class="doux petit-texte">${esc(p.raison)}</span>
-      <button class="petit" onclick="action('lever_pause')">Lever la pause</button></div>`).join("");
+      <button class="petit" onclick="window.action('lever_pause')">Lever la pause</button></div>`).join("");
   const urg = e.urgences.length ? `<div style="margin-top:8px"><span class="pastille p-info">À réparer</span>
       ${e.urgences.map((u) => `${esc(u.nom)} <span class="doux petit-texte">(panne ${quand(u.ts)} : ${esc(u.source)})</span>`).join(", ")}
       <span class="doux petit-texte">— dès que la TV est libre</span></div>` : "";
-  $("#etat").innerHTML = `${statut}${pauses}${urg}${travail}${file}<div class="message doux" id="msg-action"></div>`;
+  const ti = (e.tests_immediats || []).filter((x) => !(t && t.libelle === "Test de " + x.nom));
+  const imm = ti.length ? `<div style="margin-top:8px"><span class="pastille p-info">Test demandé</span>
+      ${ti.map((x) => esc(x.nom)).join(", ")}
+      <span class="doux petit-texte">— ${ti.some((x) => x.force) ? "tout de suite" : "dès que personne ne regarde"}</span>
+      ${ti.some((x) => !x.force) && e.occupe ? `<button class="petit" onclick="testerChaine('${esc(ti[0].cle)}', true)">Tester quand même</button>` : ""}</div>` : "";
+  ETAT_OCCUPE = e.occupe;
+  $("#etat").innerHTML = `${statut}${pauses}${urg}${imm}${travail}${file}<div class="message doux" id="msg-action"></div>`;
 
   const ec = e.echeances, app = e.derniere_application;
   const occupe = t && t.genre === "complet";
@@ -276,9 +282,9 @@ async function rafraichirEtat() {
       <dt>Ordre dans Tuliprox</dt><dd>${app ? quand(app.ts) + ' <span class="doux">' + esc(app.message) + "</span>" : "jamais envoyé"}</dd>
     </dl>
     <div class="boutons">
-      ${occupe ? "" : ai ? `<button class="principal" onclick="action('complet')">Reprendre l'analyse (${ai.faits}/${ai.total})</button>`
-        : `<button class="principal" onclick="action('complet')">Analyser toutes les chaînes</button>`}
-      <button onclick="action('controle')" title="Vérifie seulement que la 1re source de chaque chaîne démarre">Contrôle rapide</button>
+      ${occupe ? "" : ai ? `<button class="principal" onclick="window.action('complet')">Reprendre l'analyse (${ai.faits}/${ai.total})</button>`
+        : `<button class="principal" onclick="window.action('complet')">Analyser toutes les chaînes</button>`}
+      <button onclick="window.action('controle')" title="Vérifie seulement que la 1re source de chaque chaîne démarre">Contrôle rapide</button>
     </div>`;
 
   const sv = e.serveurs;
@@ -297,7 +303,7 @@ async function rafraichirEtat() {
     ${sv.application ? `<div style="margin-top:6px"><span style="white-space:normal;border-radius:10px" class="pastille ${sv.application.ok ? "p-ok" : "p-moyen"}">${esc(sv.application.message)}</span></div>` : ""}
     <dl class="infos">${comptes || "<dt>aucun compte</dt><dd>vérifiez source.yml</dd>"}</dl>
     <div class="boutons">
-      ${sv.nb_urls ? `<button class="principal" onclick="action('serveurs')" ${t && t.genre === "serveurs" ? "disabled" : ""}>Comparer les serveurs</button>`
+      ${sv.nb_urls ? `<button class="principal" onclick="window.action('serveurs')" ${t && t.genre === "serveurs" ? "disabled" : ""}>Comparer les serveurs</button>`
         : `<button onclick="ouvrirReglages('Serveurs')">Ajouter les URL du fournisseur</button>`}
       <button onclick="ouvrirOnglet('serveurs')">Détail</button>
     </div>`;
@@ -317,7 +323,7 @@ function afficherVersion(v) {
   else if (v.commit === "dev") etat = '<span class="pastille">version de développement</span>';
   else if (v.erreur) etat = `<span class="pastille" title="${esc(v.erreur)}">mise à jour : vérification impossible</span>`;
   $("#version").innerHTML = `v${esc(v.version)} · ${esc(v.commit)} ${etat}
-    <a href="#" onclick="action('verifier_maj');return false" class="doux" title="Vérifier maintenant">↻</a>`;
+    <a href="#" onclick="window.action('verifier_maj');return false" class="doux" title="Vérifier maintenant">↻</a>`;
 }
 
 async function reinitialiser() {
@@ -329,8 +335,14 @@ async function recommencer() {
   action("recommencer");
 }
 
-async function action(nom, cle) {
-  const r = await api("/api/action", {action: nom, cle});
+let ETAT_OCCUPE = false;
+async function testerChaine(cle, force) {
+  if (force === undefined && ETAT_OCCUPE)
+    force = confirm("Quelqu'un regarde la TV en ce moment.\n\nOK : tester tout de suite (le fournisseur limite les connexions par compte : l'image de la personne peut se couper quelques secondes).\nAnnuler : tester dès que personne ne regarde.");
+  await action("chaine", cle, !!force);
+}
+async function action(nom, cle, force) {
+  const r = await api("/api/action", {action: nom, cle, force: !!force});
   const texte = r.message || r.erreur || "";
   for (const id of ["#msg-action", "#msg-avance", "#msg-serveurs", "#msg-notif"]) { const m = $(id); if (m) m.textContent = texte; }
   setTimeout(rafraichirEtat, 500);
@@ -364,7 +376,7 @@ function afficherChaines() {
   document.querySelectorAll("tr.chaine").forEach((tr) => tr.onclick = () => {
     const k = tr.dataset.cle; OUVERTES.has(k) ? OUVERTES.delete(k) : OUVERTES.add(k); afficherChaines();
   });
-  document.querySelectorAll("button.tester").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); action("chaine", b.dataset.cle); });
+  document.querySelectorAll("button.tester").forEach((b) => b.onclick = (ev) => { ev.stopPropagation(); testerChaine(b.dataset.cle); });
   document.querySelectorAll("a.hist").forEach((a) => a.onclick = (ev) => { ev.preventDefault(); historique(a.dataset.entree, a.dataset.id, a.dataset.titre); });
 }
 function detail(c) {
@@ -431,7 +443,7 @@ function afficherReglages() {
     html += bloc; vus++;
   }
   if (q && !vus) html += '<div class="doux">Aucun réglage ne correspond.</div>';
-  if (!q && SECTION === "Notifications") html += `<div class="boutons"><button type="button" onclick="action('tester_notif')">Envoyer un message de test</button>
+  if (!q && SECTION === "Notifications") html += `<div class="boutons"><button type="button" onclick="window.action('tester_notif')">Envoyer un message de test</button>
     <span class="doux petit-texte">Enregistrez d'abord.</span></div><div class="message doux" id="msg-notif"></div>`;
   $("#form-reglages").innerHTML = html;
   $("#barre-enreg").hidden = avance;

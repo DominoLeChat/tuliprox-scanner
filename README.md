@@ -132,7 +132,9 @@ test.
   Arrêter ; pendant une comparaison des serveurs, le détail URL par URL en direct), puis deux cartes : **Chaînes** (chaînes
   fiables, prochaines analyses, boutons « Analyser toutes les chaînes » ou « Reprendre l'analyse » et « Contrôle
   rapide ») et **Serveurs** (serveur actuel et date d'expiration de chaque compte, dernière comparaison, « Comparer les serveurs »).
-- **Chaînes** : la sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
+- **Chaînes** : « Tester » lance le test d'une chaîne tout de suite, avant la file et l'analyse en cours (qui
+  reprend ensuite), sans le délai après un visionnage. Si quelqu'un regarde, une confirmation propose de tester
+  quand même (son image peut se couper quelques secondes) ou d'attendre la fin du visionnage. La sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
