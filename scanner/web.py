@@ -144,6 +144,7 @@ def etat(moteur, connexion):
         "analyse_interrompue": None if t and t.genre == "complet" else moteur.analyse_interrompue(),
         "serveurs": _resume_serveurs(moteur),
         "garde": moteur.garde.public(),
+        "masquage": moteur.masquage_public(),
         "urgences": [{"cle": k, **v} for k, v in list(moteur.urgences.items())],
         "tests_immediats": [{"cle": k, "nom": moteur._nom(k), "force": f} for k, f in list(moteur.tests_immediats.items())],
         "comptes_info": {k: {c: v.get(c) for c in ("ok", "expiration", "statut", "erreur", "ts", "max_connexions")}

@@ -15,6 +15,7 @@ API_TELEGRAM = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 EVENEMENTS = {
     "reparation": "notif_reparation",
     "chaine_hs": "notif_chaine_hs",
+    "masquage": "notif_masquage",
     "pause": "notif_pause",
     "serveur": "notif_serveur",
     "tuliprox": "notif_tuliprox",

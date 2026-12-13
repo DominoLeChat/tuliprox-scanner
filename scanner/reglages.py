@@ -15,6 +15,7 @@ class Connexion:
     tuliprox_mot_de_passe: str = os.environ.get("TULIPROX_MOT_DE_PASSE", "")
     cible: str = os.environ.get("TULIPROX_CIBLE", "france_tv")
     source_yml: str = os.environ.get("SOURCE_YML", "/tuliprox/source.yml")
+    api_proxy_yml: str = os.environ.get("API_PROXY_YML", "/tuliprox/api-proxy.yml")
     comptes_json: str = os.environ.get("COMPTES_FOURNISSEUR", "")
     port: int = int(os.environ.get("PORT", "8080"))
     mot_de_passe_ui: str = os.environ.get("MOT_DE_PASSE_UI", "")
@@ -65,6 +66,12 @@ DEFINITIONS = [
      "Une source qui a lâché pendant un vrai visionnage perd de la fiabilité."),
     ("application_auto", True, None, None, "Appliquer l'ordre automatiquement dans Tuliprox",
      "Sinon, l'ordre est seulement proposé ; bouton « Appliquer » pour l'envoyer."),
+    ("masquer_hs", True, None, None, "Masquer les chaînes sans source qui marche",
+     "Elles disparaissent de la liste M3U/Xtream et du guide de tous les utilisateurs de la cible (filtre dans "
+     "api-proxy.yml, rechargé à chaud par Tuliprox), restent testées et reviennent dès qu'une source marche. "
+     "Masquées après une analyse complète ; remises dès qu'un test les trouve fonctionnelles."),
+    ("masquer_max_pct", 30, 5, 100, "Ne pas masquer si plus de … % des chaînes sont en panne",
+     "Au-delà, c'est sans doute le fournisseur qui est en panne : on ne masque rien de plus."),
     ("chaines_prioritaires", "", None, None, "Chaînes testées en premier",
      "Noms séparés par des virgules, ex. : TF1, France 2, Gulli."),
     ("Serveurs", None, None, None, None, None),
@@ -90,6 +97,8 @@ DEFINITIONS = [
      "Une source a lâché pendant un visionnage : résultat de la réparation."),
     ("notif_chaine_hs", True, None, None, "Chaînes sans source qui marche",
      "Après une analyse complète ; une fois par jour au plus pour une même chaîne."),
+    ("notif_masquage", True, None, None, "Chaînes masquées ou de retour",
+     "Une chaîne a été masquée (plus aucune source ne marche) ou remise dans la liste."),
     ("notif_pause", True, None, None, "Pause de sécurité", "Un compte a été mis en pause après des refus du fournisseur."),
     ("notif_serveur", True, None, None, "Changement de serveur", "L'URL d'un compte a été changée, ou aucune ne marche."),
     ("notif_tuliprox", True, None, None, "Tuliprox injoignable", "Après 5 min sans réponse, puis à son retour."),

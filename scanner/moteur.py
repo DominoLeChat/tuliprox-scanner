@@ -10,7 +10,7 @@ import random
 import threading
 import time
 
-from . import classement, serveurs
+from . import classement, masquage, serveurs
 from .garde import Garde
 from .notifications import Notifications, esc
 from .fournisseur import Compte, lire_comptes
@@ -478,6 +478,7 @@ class Moteur:
                 self.synchroniser_sante()        # une panne pendant le visionnage ? la réparer sans attendre la fin
             if self.reglages.application_auto and time.time() - dernier_envoi > ENVOI_PENDANT_ANALYSE_S:
                 self.appliquer_si_besoin()
+                self.maj_masquage()          # une chaîne masquée qui remarche revient sans attendre la fin
                 dernier_envoi = time.time()
         termine = travail.fait >= travail.total
         with self._verrou:
@@ -905,6 +906,69 @@ class Moteur:
         return [g for g in self.groupes if classement.fiabilite_chaine(cl.get(g["cle"]) or []) < 0.5
                 and any(s.get("teste") for s in cl.get(g["cle"]) or [])]
 
+    # == masquage des chaînes sans source qui marche ===============================================================
+    def masquage_public(self):
+        noms = {g["cle"]: g["nom"] for g in self.groupes}
+        return {"actif": bool(self.reglages.masquer_hs), "fichier": self.cx.api_proxy_yml,
+                "modifiable": os.access(self.cx.api_proxy_yml, os.W_OK),
+                "chaines": [noms.get(c, c) for c in self.base.lire("masquees", []) or []],
+                "erreur": getattr(self, "_masquage_erreur", None)}
+
+    def maj_masquage(self, apres_analyse_complete=False):
+        """Masque (après une analyse complète) ou remet (dès qu'un test les trouve fonctionnelles) les chaînes."""
+        if not self.groupes:
+            return
+        avant = list(self.base.lire("masquees", []) or [])
+        if not self.reglages.masquer_hs:
+            voulues = []
+        else:
+            if not self.base.lire("masquage_init") and self.base.lire("dernier_complet"):
+                apres_analyse_complete = True        # 1re fois : on part de la dernière analyse complète
+            cles = {g["cle"] for g in self.groupes}
+            hs = {g["cle"] for g in self._chaines_hs()}
+            voulues = [c for c in avant if c in hs and c in cles]          # remises si elles remarchent
+            if apres_analyse_complete:
+                if len(hs) > len(self.groupes) * self.reglages.masquer_max_pct / 100:
+                    log.warning("%d chaînes sur %d sans source qui marche : panne du fournisseur ? Rien de plus "
+                                "n'est masqué", len(hs), len(self.groupes))
+                else:
+                    voulues = sorted(hs)
+        if sorted(voulues) == sorted(avant):
+            if apres_analyse_complete:
+                self.base.ecrire("masquage_init", True)
+            return
+        if not os.path.exists(self.cx.api_proxy_yml):
+            self._signaler_masquage(f"{self.cx.api_proxy_yml} absent : montez api-proxy.yml de Tuliprox")
+            return
+        noms_par_cle = {g["cle"]: g["nom"] for g in self.groupes}
+        try:
+            n, copie = masquage.appliquer(self.cx.api_proxy_yml, self.cx.cible,
+                                          [noms_par_cle[c] for c in voulues if c in noms_par_cle])
+        except (OSError, ValueError, Exception) as e:          # noqa: B014 - yaml.YAMLError compris
+            self._signaler_masquage(f"api-proxy.yml non modifié : {e}")
+            return
+        self._masquage_erreur = None
+        self.base.ecrire("masquees", sorted(voulues))
+        self.base.ecrire("masquage_init", True)
+        cachees = [noms_par_cle.get(c, c) for c in voulues if c not in avant]
+        remises = [noms_par_cle.get(c, c) for c in avant if c not in voulues]
+        if cachees:
+            log.warning("Masquées dans Tuliprox (aucune source ne marche) : %s", ", ".join(cachees))
+        if remises:
+            log.info("De retour dans Tuliprox (une source remarche) : %s", ", ".join(remises))
+        log.info("api-proxy.yml mis à jour pour %d utilisateur(s) ; ancienne version : %s", n, copie)
+        lignes = []
+        if cachees:
+            lignes.append("🙈 <b>Masquées</b> (aucune source ne marche)\n" + "\n".join(f"• {esc(x)}" for x in cachees))
+        if remises:
+            lignes.append("👀 <b>De retour</b> (une source remarche)\n" + "\n".join(f"• {esc(x)}" for x in remises))
+        self.notif.envoyer("masquage", "\n\n".join(lignes))
+
+    def _signaler_masquage(self, message):
+        if getattr(self, "_masquage_erreur", None) != message:
+            log.warning("%s", message)
+        self._masquage_erreur = message
+
     def _bilan_analyse(self, libelle, travail_debut):
         cl = self.classement()
         sures = sum(1 for s in cl.values() if s and s[0]["fiable"])
@@ -912,7 +976,9 @@ class Moteur:
         self.notif.envoyer("analyse", f"📊 <b>{esc(libelle)} terminée</b> en {int(duree // 3600)} h "
                                       f"{int(duree % 3600 // 60):02d}\n{sures}/{len(self.groupes)} chaînes avec une 1re "
                                       f"source fiable.")
-        hs = self._chaines_hs()
+        self.maj_masquage(apres_analyse_complete=True)
+        masquees = set(self.base.lire("masquees", []) or [])
+        hs = [g for g in self._chaines_hs() if g["cle"] not in masquees]     # les masquées ont leur propre message
         nouvelles = self.notif.filtrer([f"hs:{g['cle']}" for g in hs], une_fois_par_h=24)
         hs = [g for g in hs if f"hs:{g['cle']}" in nouvelles]
         if hs:
@@ -1152,6 +1218,7 @@ class Moteur:
         if time.time() - self._derniere_sync > 900 or (self._activite_depuis_sync and not self.occupe):
             self.synchroniser_sante()
         self.appliquer_si_besoin()
+        self.maj_masquage()
 
         if self.tests_immediats:
             cle = next(iter(self.tests_immediats))

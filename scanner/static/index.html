@@ -268,6 +268,10 @@ async function rafraichirEtat() {
       <span class="doux petit-texte">— ${ti.some((x) => x.force) ? "tout de suite" : "dès que personne ne regarde"}</span>
       ${ti.some((x) => !x.force) && e.occupe ? `<button class="petit" onclick="testerChaine('${esc(ti[0].cle)}', true)">Tester quand même</button>` : ""}</div>` : "";
   ETAT_OCCUPE = e.occupe;
+  const masqueesAvant = [...MASQUEES].sort().join("|");
+  MASQUEES = new Set(e.masquage.chaines);
+  if (CHAINES && [...MASQUEES].sort().join("|") !== masqueesAvant) afficherChaines();
+  const masq = e.masquage;
   $("#etat").innerHTML = `${statut}${pauses}${urg}${imm}${travail}${file}<div class="message doux" id="msg-action"></div>`;
 
   const ec = e.echeances, app = e.derniere_application;
@@ -280,6 +284,8 @@ async function rafraichirEtat() {
       <dt>Contrôle rapide</dt><dd>${ec.controle ? quand(ec.controle) : "désactivé"}</dd>
       <dt>Tests sur 24 h</dt><dd>${e.tests_24h.tests} (${e.tests_24h.parfaits} parfaits)</dd>
       <dt>Ordre dans Tuliprox</dt><dd>${app ? quand(app.ts) + ' <span class="doux">' + esc(app.message) + "</span>" : "jamais envoyé"}</dd>
+      ${masq.actif ? `<dt>Masquées</dt><dd>${masq.erreur ? `<span class="pastille p-moyen" style="white-space:normal">${esc(masq.erreur)}</span>`
+        : masq.chaines.length ? `${masq.chaines.length} <span class="doux petit-texte">${masq.chaines.map(esc).join(", ")}</span>` : "aucune"}</dd>` : ""}
     </dl>
     <div class="boutons">
       ${occupe ? "" : ai ? `<button class="principal" onclick="window.action('complet')">Reprendre l'analyse (${ai.faits}/${ai.total})</button>`
@@ -336,6 +342,7 @@ async function recommencer() {
 }
 
 let ETAT_OCCUPE = false;
+let MASQUEES = new Set();
 async function testerChaine(cle, force) {
   if (force === undefined && ETAT_OCCUPE)
     force = confirm("Quelqu'un regarde la TV en ce moment.\n\nOK : tester tout de suite (le fournisseur limite les connexions par compte : l'image de la personne peut se couper quelques secondes).\nAnnuler : tester dès que personne ne regarde.");
@@ -363,7 +370,8 @@ function afficherChaines() {
     n++;
     const ouvert = OUVERTES.has(c.cle);
     lignes.push(`<tr class="chaine" data-cle="${esc(c.cle)}">
-      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} source(s)</span></td>
+      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} source(s)</span>
+        ${MASQUEES.has(c.nom) ? '<span class="pastille p-moyen" title="Retirée de la liste Tuliprox tant qu\'aucune source ne marche">masquée</span>' : ""}</td>
       <td class="cache-mobile doux">${esc(c.theme)}</td>
       <td>${pastilleFiab(c.fiabilite, c.sources.some((s) => s.teste))}</td>
       <td>${s1 ? esc(s1.titre) + '<div class="doux petit-texte">' + media(s1.info) + "</div>" : "—"}</td>

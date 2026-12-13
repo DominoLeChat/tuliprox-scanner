@@ -48,6 +48,7 @@ services:
     volumes:
       - /DATA/AppData/tuliprox-scanner:/data
       - /DATA/AppData/tuliprox/config/source.yml:/tuliprox/source.yml   # en écriture : changement d'URL
+      - /DATA/AppData/tuliprox/config/api-proxy.yml:/tuliprox/api-proxy.yml   # en écriture : chaînes masquées
       - /var/run/docker.sock:/var/run/docker.sock                       # redémarrage de Tuliprox (facultatif)
     networks:
       - tuliprox
@@ -108,6 +109,17 @@ Une analyse complète interrompue (redémarrage du conteneur, mise à jour, bout
 tant que la façon de mesurer, la cible, les comptes et leurs serveurs n'ont pas changé, et pendant 3 jours. Après un
 redémarrage, elle reprend d'elle-même ; après « Arrêter », le bouton « Reprendre l'analyse » la relance.
 « Recommencer l'analyse depuis le début » (Réglages › Avancé) repart de zéro en gardant l'historique.
+
+### Chaînes masquées
+
+Une chaîne dont aucune source ne marche à la fin d'une analyse complète est retirée de la liste (M3U, Xtream, guide)
+de tous les utilisateurs de la cible. Le scanner ajoute pour cela un filtre de contenu à chaque utilisateur de la cible
+dans `api-proxy.yml`, que Tuliprox recharge à chaud : pas de mise à jour de playlist ni de redémarrage. Un filtre déjà
+présent sur un utilisateur est gardé (`(son filtre) AND (filtre du scanner)`). La chaîne reste dans les groupes de
+secours : elle est retestée à chaque analyse et revient dès qu'un test (analyse, contrôle, réparation, bouton
+« Tester ») lui trouve une source qui marche. Par sécurité, rien de plus n'est masqué si plus de 30 % des chaînes
+sont en panne en même temps (panne du fournisseur). Une copie de l'ancien fichier est gardée dans
+`/data/sauvegardes`. Réglages › Classement pour désactiver ou ajuster.
 
 ### Réparation rapide
 
