@@ -104,6 +104,20 @@ class Base:
                           for ts, g, c, n, v, m in lignes],
                 "incidents": [{"ts": ts, "detail": d} for ts, d in inc]}
 
+    def tests_depuis(self, depuis, genre="complet"):
+        """[(ts, entrée, id, compte, note, verdict, mesure)] des tests d'un genre depuis `depuis`, du plus ancien au
+        plus récent."""
+        return [(ts, e, s, c, n, v, json.loads(m or "{}")) for ts, e, s, c, n, v, m in self._ex(
+            "SELECT ts, entree, stream_id, compte, note, verdict, mesure FROM tests WHERE ts >= ? AND genre=? ORDER BY ts",
+            (depuis, genre))]
+
+    def incidents_depuis(self, depuis):
+        return self._ex("SELECT ts, entree, stream_id FROM incidents WHERE ts >= ?", (depuis,))
+
+    def premier_test(self):
+        r = self._ex("SELECT MIN(ts) FROM tests")
+        return r[0][0] if r and r[0][0] else None
+
     def lire(self, cle, defaut=None):
         r = self._ex("SELECT valeur FROM etat WHERE cle=?", (cle,))
         return json.loads(r[0][0]) if r else defaut

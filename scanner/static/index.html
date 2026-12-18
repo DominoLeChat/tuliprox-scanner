@@ -40,7 +40,7 @@
   .boutons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .barre { height: 6px; background: var(--ligne); border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
   .barre > div { height: 100%; background: var(--accent); transition: width .4s; }
-  nav { display: flex; gap: 4px; border-bottom: 1px solid var(--ligne); margin-bottom: 14px; }
+  nav { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--ligne); margin-bottom: 14px; }
   nav a { padding: 8px 14px; color: var(--doux); text-decoration: none; border-bottom: 2px solid transparent; cursor: pointer; }
   nav a.actif { color: var(--texte); border-bottom-color: var(--accent); }
   table { width: 100%; border-collapse: collapse; }
@@ -77,6 +77,19 @@
   .action-av { display: grid; grid-template-columns: 260px 1fr; gap: 6px 16px; padding: 10px 0; border-bottom: 1px solid var(--ligne); align-items: center; }
   button.danger { color: var(--ko); border-color: var(--ko); }
   .barre-enreg { position: sticky; bottom: 0; background: var(--carte); padding: 10px 0 2px; border-top: 1px solid var(--ligne); margin-top: 8px; display: flex; gap: 12px; align-items: center; }
+  .cmp th:first-child, .cmp td:first-child { position: sticky; left: 0; background: var(--carte); }
+  .cmp td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cmp td .doux { white-space: normal; }
+  .cmp tr.groupe td { color: var(--accent); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding-top: 12px; }
+  .defile { overflow-x: auto; }
+  .fiche { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+  .fiche label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--doux); }
+  .fiche input { width: 100%; }
+  svg.jours path.b { fill: var(--ko); }
+  select, input[type=date] { font: inherit; padding: 5px 8px; border: 1px solid var(--ligne); border-radius: 6px; background: var(--carte); color: var(--texte); }
+  svg.jours rect.cible { fill: transparent; }
+  svg.jours line { stroke: var(--ligne); }
+  svg.jours text { fill: var(--doux); font-size: 10px; }
   .section-titre { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
   @media (max-width: 700px) { .action-av { grid-template-columns: 1fr; } }
   @media (max-width: 700px) { .reglage { grid-template-columns: 1fr; } .reglage .aide { grid-column: 1; } .cache-mobile { display: none; } }
@@ -95,6 +108,7 @@
   </div>
   <nav>
     <a data-onglet="chaines" class="actif">Chaînes</a>
+    <a data-onglet="comparer">Comparer</a>
     <a data-onglet="serveurs">Serveurs</a>
     <a data-onglet="reglages">Réglages</a>
     <a data-onglet="journal">Journal</a>
@@ -146,6 +160,22 @@
       <div class="message doux" id="msg-serveurs"></div>
     </div>
     <div id="serveurs-bilan"></div>
+  </section>
+
+  <section id="onglet-comparer" hidden>
+    <div class="outils">
+      <select id="cmp-periode">
+        <option value="7">7 derniers jours</option>
+        <option value="30" selected>30 derniers jours</option>
+        <option value="essai">Depuis le début des essais</option>
+        <option value="tout">Tout l'historique (60 j max)</option>
+      </select>
+      <label title="Compare les fournisseurs sur les mêmes chaînes seulement"><input type="checkbox" id="cmp-communes"> Chaînes communes à tous</label>
+      <label><input type="checkbox" id="cmp-listes" checked> Listes gratuites (M3U)</label>
+      <span class="doux petit-texte" id="cmp-info"></span>
+    </div>
+    <div class="sous-nav" id="cmp-fournisseurs"></div>
+    <div id="cmp-contenu"><div class="carte doux">Chargement…</div></div>
   </section>
 
   <section id="onglet-journal" hidden>
@@ -501,6 +531,166 @@ async function chargerServeurs() {
   $("#serveurs-bilan").innerHTML = html + "</div>";
 }
 
+// == Comparer ========================================================================================================
+let CMP = null, CMP_VUE = "tout";
+const LIGNES_CMP = [
+  ["Résumé"],
+  ["score", "Score global", (f) => f.score != null ? `<b>${nb(f.score)}</b> / 100` : "—",
+   "40 % disponibilité, 30 % qualité, 15 % stabilité, 15 % démarrage"],
+  ["pct_down", "Chaînes en panne en moyenne", (f) => f.pct_down != null ? `${nb(f.chaines_down_moy)} <span class="doux">(${pctFin(f.pct_down)})</span>` : "—",
+   "Chaque nuit, chaînes du fournisseur dont aucune source ne marchait, en moyenne"],
+  ["qualite", "Qualité moyenne", (f) => f.qualite != null ? `${nb(f.qualite)} / 100` : "—",
+   "Meilleure source qui marche de chaque chaîne : résolution, images/s, débit"],
+  ["Disponibilité"],
+  ["disponibilite", "Disponibilité", (f) => f.disponibilite != null ? nb(f.disponibilite) + " %" : "—", "Chaînes qui marchaient, nuit après nuit"],
+  ["stabilite", "Stabilité des tests", (f) => f.stabilite != null ? nb(f.stabilite) + " / 100" : "—", "Note moyenne de tous les tests (gel, lenteur, coupure)"],
+  ["pct_echecs", "Tests en échec", (f) => f.pct_echecs != null ? pctFin(f.pct_echecs) : "—", "Pas d'image, coupure ou erreur"],
+  ["pct_refus", "Refus du fournisseur", (f) => f.pct_refus != null ? pctFin(f.pct_refus) : "—", "HTTP 401, 403, 429, 5xx ou connexion impossible : saturation ou blocage"],
+  ["incidents", "Pannes pendant un visionnage", (f) => f.incidents, "Signalées par Tuliprox sur la période"],
+  ["pire_jour", "Pire nuit", (f) => f.pire_jour ? `${f.pire_jour.down} en panne <span class="doux">le ${jourFr(f.pire_jour.jour)}</span>` : "—", null],
+  ["Image et son"],
+  ["demarrage_s", "Démarrage (médiane)", (f) => f.demarrage_s != null ? f.demarrage_s.toFixed(1).replace(".", ",") + " s" : "—", "Délai avant la 1re image"],
+  ["vitesse", "Vitesse moyenne", (f) => f.vitesse != null ? nb(f.vitesse, 2) + "x" : "—", "1.0 = temps réel"],
+  ["gels_par_test", "Gels par test", (f) => nb(f.gels_par_test, 2), null],
+  ["pct_hd", "Chaînes en 1080p ou plus", (f) => f.pct_hd != null ? pctFin(f.pct_hd) : "—", null],
+  ["pct_50ips", "Chaînes en 50 images/s", (f) => f.pct_50ips != null ? pctFin(f.pct_50ips) : "—", null],
+  ["pct_hevc", "Chaînes en HEVC", (f) => f.pct_hevc != null ? pctFin(f.pct_hevc) : "—", null],
+  ["Offre"],
+  ["chaines", "Chaînes proposées", (f) => `${f.chaines} <span class="doux">(${f.sources} sources)</span>`, "Dans la cible de Tuliprox"],
+  ["exclusives", "Chaînes qu'il est seul à avoir", (f) => f.liste ? "—" : f.exclusives, null],
+  ["premiere_source", "Chaînes où il passe en 1er", (f) => f.premiere_source, "Dans l'ordre envoyé à Tuliprox aujourd'hui"],
+  ["prix", "Prix par mois", (f) => f.prix != null ? euros(f.prix) : '<span class="doux">à saisir</span>', null],
+  ["cout_par_chaine", "Prix par chaîne qui marche", (f) => f.cout_par_chaine != null ? euros(f.cout_par_chaine) : "—", null],
+  ["max_connexions", "Connexions max", (f) => f.max_connexions ?? "—", "Tous ses comptes"],
+  ["expiration", "Fin d'abonnement / d'essai", (f) => finAbo(f), null],
+  ["tests", "Données", (f) => `${f.jours} j · ${f.tests} tests`, "Tests complets de la période"],
+];
+function pctFin(x) { return x ? (x * 100).toFixed(x < 0.1 ? 1 : 0).replace(".", ",") + " %" : "0 %"; }
+function nb(x, d = 1) { return x == null ? "—" : Number(x).toFixed(Number.isInteger(x) ? 0 : d).replace(".", ","); }
+function euros(x) { return x.toFixed(2).replace(".", ",") + " €"; }
+function jourFr(j) { const [a, m, d] = j.split("-"); return `${d}/${m}`; }
+function finAbo(f) {
+  const l = [];
+  if (f.expiration) l.push("abonnement : " + new Date(f.expiration * 1000).toLocaleDateString("fr-FR"));
+  if (f.fin) l.push("essai : " + jourFr(f.fin));
+  if (f.comptes_refuses.length) l.push(`<span class="pastille p-ko">refusé : ${f.comptes_refuses.map(esc).join(", ")}</span>`);
+  return l.join("<br>") || "—";
+}
+function nomF(f) { return esc(f.nom) + (f.liste ? ' <span class="pastille">gratuit</span>' : ""); }
+
+async function chargerComparaison() {
+  const q = `periode=${encodeURIComponent($("#cmp-periode").value)}&communes=${$("#cmp-communes").checked ? 1 : 0}&listes=${$("#cmp-listes").checked ? 1 : 0}`;
+  CMP = await api("/api/comparaison?" + q);
+  afficherComparaison();
+}
+function afficherComparaison() {
+  const c = CMP;
+  if (!c) return;
+  const du = new Date(c.depuis * 1000).toLocaleDateString("fr-FR");
+  $("#cmp-info").textContent = `du ${du} à aujourd'hui · ${c.chaines} chaîne(s) comparée(s)`;
+  if (CMP_VUE !== "tout" && !c.fournisseurs.some((f) => f.entree === CMP_VUE)) CMP_VUE = "tout";
+  $("#cmp-fournisseurs").innerHTML = `<a data-vue="tout" class="${CMP_VUE === "tout" ? "actif" : ""}">Vue d'ensemble</a>` +
+    c.fournisseurs.map((f) => `<a data-vue="${esc(f.entree)}" class="${CMP_VUE === f.entree ? "actif" : ""}">${esc(f.nom)}</a>`).join("");
+  document.querySelectorAll("#cmp-fournisseurs a").forEach((a) => a.onclick = () => { CMP_VUE = a.dataset.vue; afficherComparaison(); });
+  if (!c.fournisseurs.length) {
+    $("#cmp-contenu").innerHTML = '<div class="carte doux">Aucun fournisseur : ajoutez des entrées dans Tuliprox et leurs chaînes aux groupes de secours.</div>';
+    return;
+  }
+  $("#cmp-contenu").innerHTML = CMP_VUE === "tout" ? vueEnsemble(c) : vueFournisseur(c, c.fournisseurs.find((f) => f.entree === CMP_VUE));
+  const form = $("#cmp-fiche");
+  if (form) form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const v = Object.fromEntries(new FormData(form).entries());
+    const r = await api("/api/fournisseur", v);
+    $("#cmp-msg").innerHTML = r.ok ? '<span class="pastille p-ok">Enregistré</span>' : `<span class="pastille p-ko">${esc(r.erreurs.join(" · "))}</span>`;
+    if (r.ok) setTimeout(chargerComparaison, 300);
+  };
+}
+function vueEnsemble(c) {
+  const fs = c.fournisseurs, best = c.meilleurs || {};
+  const payants = fs.filter((f) => !f.liste && f.tests);
+  let tete = "";
+  if (payants.length >= 2 && payants[0].score != null) {
+    const p = payants[0];
+    tete = `<div class="carte"><span class="pastille p-ok">en tête</span> <b>${esc(p.nom)}</b> avec ${nb(p.score)} / 100 :
+      ${nb(p.chaines_down_moy)} chaîne(s) en panne en moyenne par nuit, qualité ${nb(p.qualite)} / 100.
+      ${payants.some((f) => f.jours < 7) ? `<span class="doux petit-texte">À confirmer : ${payants.filter((f) => f.jours < 7).map((f) => esc(f.nom)).join(", ")}
+      testé(s) moins de 7 nuits.</span>` : ""}</div>`;
+  } else if (payants.length < 2) {
+    tete = `<div class="carte doux">Pour comparer, ajoutez le fournisseur à l'essai comme nouvelle entrée dans Tuliprox (source.yml) et
+      ses chaînes aux groupes de secours de la cible : le scanner teste alors ses sources chaque nuit, avec ses propres comptes
+      et sa propre limite de connexions, à côté des autres. Les chiffres se remplissent au fil des nuits.</div>`;
+  }
+  let html = tete + `<div class="carte defile" style="padding:0"><table class="cmp"><thead><tr><th></th>${fs.map((f) =>
+    `<th><a href="#" data-vue="${esc(f.entree)}" class="vers-f">${nomF(f)}</a></th>`).join("")}</tr></thead><tbody>`;
+  for (const [cle, lib, val, aide] of LIGNES_CMP) {
+    if (!lib) { html += `<tr class="groupe"><td colspan="${fs.length + 1}">${esc(cle)}</td></tr>`; continue; }
+    html += `<tr><td>${esc(lib)}${aide ? `<div class="doux petit-texte">${esc(aide)}</div>` : ""}</td>${fs.map((f) => {
+      const top = (best[cle] || []).includes(f.entree);
+      return `<td>${f.tests || ["chaines", "prix", "expiration", "max_connexions", "premiere_source", "exclusives", "tests"].includes(cle) ? val(f) : '<span class="doux">—</span>'}${top ? ' <span class="pastille p-ok">meilleur</span>' : ""}</td>`;
+    }).join("")}</tr>`;
+  }
+  html += `</tbody></table></div><p class="doux petit-texte">Calculé sur les tests complets (analyse de nuit, réparations et tests à la demande) :
+    chaque source de chaque fournisseur est testée de la même façon. Une chaîne est « en panne » une nuit quand aucune
+    des sources de ce fournisseur n'a marché. « Chaînes communes à tous » compare les fournisseurs sur les mêmes chaînes.</p>`;
+  setTimeout(() => document.querySelectorAll(".vers-f").forEach((a) => a.onclick = (ev) => { ev.preventDefault(); CMP_VUE = a.dataset.vue; afficherComparaison(); }));
+  return html;
+}
+function graphiqueJours(serie) {
+  if (!serie.length) return '<div class="doux">Pas encore de nuit testée sur la période.</div>';
+  const H = 90, larg = Math.max(6, Math.min(22, Math.floor(640 / serie.length))), W = serie.length * larg;
+  const max = Math.max(1, ...serie.map((s) => s.down));
+  const barres = serie.map((s, i) => {
+    const h = s.down ? Math.max(4, Math.round(s.down / max * (H - 16))) : 0;
+    const x = i * larg + 1, w = larg - 2, y = H - 14 - h;
+    const titre = `${jourFr(s.jour)} : ${s.down} chaîne(s) en panne sur ${s.testees} testée(s)`;
+    return (h ? `<path class="b" d="M${x},${H - 14} V${y + 4} Q${x},${y} ${x + 4},${y} H${x + w - 4} Q${x + w},${y} ${x + w},${y + 4} V${H - 14} Z"/>` : "") +
+      `<rect class="cible" x="${i * larg}" y="0" width="${larg}" height="${H}"><title>${esc(titre)}</title></rect>` +
+      (i === 0 || i === serie.length - 1 ? `<text x="${x + w / 2}" y="${H - 2}" text-anchor="middle">${jourFr(s.jour)}</text>` : "");
+  }).join("");
+  return `<svg class="jours" width="100%" viewBox="-20 0 ${W + 40} ${H}" preserveAspectRatio="xMinYMid meet" style="max-width:${W + 40}px;height:${H}px">
+    <line x1="0" x2="${W}" y1="${H - 14}" y2="${H - 14}"/><text x="-4" y="10" text-anchor="end">${max}</text><text x="-4" y="${H - 14}" text-anchor="end">0</text>${barres}</svg>`;
+}
+function vueFournisseur(c, f) {
+  const ligne = (lib, v) => `<dt>${esc(lib)}</dt><dd>${v}</dd>`;
+  const val = (cle) => { const l = LIGNES_CMP.find((x) => x[0] === cle); return f.tests || ["chaines", "prix", "expiration", "max_connexions", "premiere_source", "exclusives", "tests"].includes(cle) ? l[2](f) : "—"; };
+  const best = Object.entries(c.meilleurs || {}).filter(([, es]) => es.includes(f.entree)).map(([k]) => LIGNES_CMP.find((x) => x[0] === k)?.[1]).filter(Boolean);
+  return `<div class="deux">
+    <section class="carte"><h3>${nomF(f)} <span class="doux petit-texte">entrée ${esc(f.entree)}${f.comptes.length ? " · " + f.comptes.map(esc).join(", ") : ""}</span></h3>
+      <div class="grille">
+        <div class="stat"><div class="val">${nb(f.score)}</div><div class="lib">score / 100</div></div>
+        <div class="stat"><div class="val">${nb(f.chaines_down_moy)}</div><div class="lib">chaînes en panne / nuit</div></div>
+        <div class="stat"><div class="val">${nb(f.qualite)}</div><div class="lib">qualité / 100</div></div>
+        <div class="stat"><div class="val">${f.chaines}</div><div class="lib">chaînes</div></div>
+      </div>
+      ${best.length ? `<div style="margin-top:8px">${best.map((b) => `<span class="pastille p-ok">meilleur : ${esc(b.toLowerCase())}</span>`).join(" ")}</div>` : ""}
+      <dl class="infos">${["disponibilite", "stabilite", "demarrage_s", "vitesse", "pct_hd", "pct_50ips", "pct_refus", "incidents", "exclusives", "premiere_source", "cout_par_chaine", "max_connexions", "expiration", "tests"]
+        .map((k) => ligne(LIGNES_CMP.find((x) => x[0] === k)[1], val(k))).join("")}</dl>
+    </section>
+    <section class="carte"><h3>Chaînes en panne, nuit par nuit</h3>${graphiqueJours(f.serie)}
+      <h3 style="margin-top:12px">Le plus souvent en panne</h3>
+      ${f.souvent_down.length ? `<table><thead><tr><th>Chaîne</th><th>Nuits en panne</th></tr></thead><tbody>${f.souvent_down.map((s) =>
+        `<tr><td>${esc(s.chaine)}</td><td class="n">${s.jours_down} / ${s.jours}</td></tr>`).join("")}</tbody></table>` : '<div class="doux">Aucune panne sur la période.</div>'}
+    </section>
+  </div>
+  <section class="carte" style="margin-top:14px"><h3>Essai</h3>
+    <form id="cmp-fiche"><input type="hidden" name="entree" value="${esc(f.entree)}">
+      <div class="fiche">
+        <label>Nom affiché<input type="text" name="nom" value="${esc(f.nom === f.entree ? "" : f.nom)}" placeholder="${esc(f.entree)}"></label>
+        <label>Prix par mois (€)<input type="text" name="prix" inputmode="decimal" value="${f.prix ?? ""}"></label>
+        <label>Début de l'essai<input type="date" name="debut" value="${esc(f.debut || "")}"></label>
+        <label>Fin de l'essai<input type="date" name="fin" value="${esc(f.fin || "")}"></label>
+      </div>
+      <label class="doux petit-texte" style="display:flex;flex-direction:column;gap:2px">Note<input type="text" name="note" value="${esc(f.note_libre || "")}" placeholder="revendeur, support, remarques…"></label>
+      <div class="boutons"><button class="principal">Enregistrer</button><span class="message" id="cmp-msg" style="margin:0"></span></div>
+      <div class="doux petit-texte">La fin de l'essai est rappelée la veille par Telegram (notification « Abonnement qui expire »). « Depuis le début des essais » part de la plus ancienne date de début.</div>
+    </form>
+  </section>`;
+}
+$("#cmp-periode").onchange = chargerComparaison;
+$("#cmp-communes").onchange = chargerComparaison;
+$("#cmp-listes").onchange = chargerComparaison;
+
 async function chargerJournal() {
   const j = await api("/api/journal");
   const el = $("#journal"), enBas = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
@@ -510,9 +700,10 @@ async function chargerJournal() {
 
 document.querySelectorAll("nav a").forEach((a) => a.onclick = () => {
   document.querySelectorAll("nav a").forEach((x) => x.classList.toggle("actif", x === a));
-  for (const o of ["chaines", "serveurs", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
+  for (const o of ["chaines", "comparer", "serveurs", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
   if (a.dataset.onglet === "reglages") REGLAGES ? afficherReglages() : chargerReglages();
   if (a.dataset.onglet === "serveurs") chargerServeurs();
+  if (a.dataset.onglet === "comparer") chargerComparaison();
   if (a.dataset.onglet === "journal") chargerJournal();
 });
 $("#recherche").oninput = afficherChaines;

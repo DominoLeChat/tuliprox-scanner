@@ -115,9 +115,9 @@ DEFINITIONS = [
     ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée."),
     ("notif_maj", False, None, None, "Mise à jour du scanner disponible", None),
     ("Sécurité", None, None, None, None, None),
-    ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers le fournisseur",
-     "Tous comptes confondus (flux et appels d'API), espacées régulièrement : évite d'être pris pour du « flood ». "
-     "Tuliprox lui-même n'est pas limité."),
+    ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers chaque fournisseur",
+     "Tous les comptes d'un fournisseur confondus (flux et appels d'API), espacées régulièrement : évite d'être pris "
+     "pour du « flood ». Chaque fournisseur (entrée de Tuliprox) a sa propre limite. Tuliprox lui-même n'est pas limité."),
     ("garde_erreurs", 4, 2, 20, "Refus de suite avant une pause de sécurité",
      "HTTP 401, 403, 5xx ou connexion impossible, sur des sources différentes. Une chaîne absente (404) ne compte pas. "
      "HTTP 429 (« trop de requêtes ») met en pause tout de suite."),
