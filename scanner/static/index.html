@@ -610,13 +610,18 @@ function afficherComparaison() {
   else if (!c.fournisseurs.length) $("#cmp-contenu").innerHTML = '<div class="carte doux">Aucun fournisseur pour l\'instant : ajoutez-en un avec « + Ajouter un fournisseur ».</div>';
   else $("#cmp-contenu").innerHTML = CMP_VUE === "tout" ? vueEnsemble(c) : vueFournisseur(c, c.fournisseurs.find((f) => f.entree === CMP_VUE));
   brancherFormulaires();
+  if ($("#flux-liste")) {
+    $("#flux-recherche").oninput = (ev) => { FLUX_FILTRE.q = ev.target.value; afficherFlux(); };
+    $("#flux-problemes").onchange = (ev) => { FLUX_FILTRE.prob = ev.target.checked; afficherFlux(); };
+    chargerFlux(CMP_VUE).catch(() => { $("#flux-liste").innerHTML = '<tr><td colspan="5" class="doux">Impossible de lire les flux.</td></tr>'; });
+  }
 }
 function carteBilan(c) {
   const t = c.topo, n = (c.essais || []).length;
   const auto = c.essais_nuit ? `chaque nuit après l'analyse, jusqu'à ${esc(c.essais_fin)}` : "automatique désactivée (Réglages › Essais)";
   const enCours = ETAT_TRAVAIL && ETAT_TRAVAIL.genre === "essais";
   let corps = n ? "" : `<div class="doux">Ajoutez un fournisseur à l'essai (identifiants et serveurs, ou une liste M3U) : le scanner retrouve
-    ses chaînes, les teste comme celles de Tuliprox et vous fait un bilan. Tuliprox n'est pas modifié.</div>`;
+    ses chaînes, les teste comme celles de Tuliprox, l'ajoute à Tuliprox et vous fait un bilan.</div>`;
   if (t) corps += `<div style="margin-top:4px"><b>${esc(t.titre)}</b> <span class="doux petit-texte">bilan du ${new Date(t.ts * 1000).toLocaleString("fr-FR")}
     ${t.automatique ? "(nuit)" : ""}${t.termine === false ? " · pas fini, la suite la nuit prochaine" : ""}</span>
     <ol class="petit-texte" style="margin:6px 0 0;padding-left:20px">${t.lignes.map((l) => `<li>${esc(l.replace(/^\d+\. /, ""))}</li>`).join("")}</ol></div>`;
@@ -639,7 +644,7 @@ function vueEnsemble(c) {
     if (!lib) { html += `<tr class="groupe"><td colspan="${fs.length + 1}">${esc(cle)}</td></tr>`; continue; }
     html += `<tr><td>${esc(lib)}${aide ? `<div class="doux petit-texte">${esc(aide)}</div>` : ""}</td>${fs.map((f) => {
       const top = (best[cle] || []).includes(f.entree);
-      const v = cle === "premiere_source" && f.essai ? '<span class="doux">pas dans Tuliprox</span>'
+      const v = cle === "premiere_source" && f.essai && !f.dans_tuliprox ? '<span class="doux">pas dans Tuliprox</span>'
         : f.tests || TOUJOURS.includes(cle) ? val(f) : '<span class="doux">—</span>';
       return `<td>${v}${top ? ' <span class="pastille p-ok">meilleur</span>' : ""}</td>`;
     }).join("")}</tr>`;
@@ -672,9 +677,9 @@ function vueFournisseur(c, f) {
   const best = Object.entries(c.meilleurs || {}).filter(([, es]) => es.includes(f.entree)).map(([k]) => LIGNES_CMP.find((x) => x[0] === k)?.[1]).filter(Boolean);
   const e = essaiDe(f.entree);
   const champs = ["disponibilite", "stabilite", "demarrage_s", "vitesse", "pct_hd", "pct_50ips", "pct_refus", "incidents", "exclusives",
-    ...(f.essai ? [] : ["premiere_source"]), "cout_par_chaine", "max_connexions", "expiration", "tests"];
+    ...(f.essai && !f.dans_tuliprox ? [] : ["premiere_source"]), "cout_par_chaine", "max_connexions", "expiration", "tests"];
   return `<div class="deux">
-    <section class="carte"><h3>${nomF(f)} <span class="doux petit-texte">${f.essai ? "à l'essai, hors Tuliprox" : "dans Tuliprox · entrée " + esc(f.entree)}</span></h3>
+    <section class="carte"><h3>${nomF(f)} <span class="doux petit-texte">${f.essai ? (f.dans_tuliprox ? "à l'essai, dans Tuliprox" : "à l'essai, pas encore dans Tuliprox") : "dans Tuliprox · entrée " + esc(f.entree)}</span></h3>
       <div class="grille">
         <div class="stat"><div class="val">${nb(f.score)}</div><div class="lib">score / 100</div></div>
         <div class="stat"><div class="val">${nb(f.chaines_down_moy)}</div><div class="lib">chaînes en panne / nuit</div></div>
@@ -690,7 +695,62 @@ function vueFournisseur(c, f) {
         `<tr><td>${esc(s.chaine)}</td><td class="n">${s.jours_down} / ${s.jours}</td></tr>`).join("")}</tbody></table>` : '<div class="doux">Aucune panne sur la période.</div>'}
     </section>
   </div>
+  <section class="carte" style="margin-top:14px"><h3>Ses flux, chaîne par chaîne <span class="doux petit-texte" id="flux-resume"></span></h3>
+    <div class="outils" style="margin-bottom:8px"><input type="search" id="flux-recherche" placeholder="Chercher une chaîne…" value="${esc(FLUX_FILTRE.q)}">
+      <label class="doux petit-texte"><input type="checkbox" id="flux-problemes" ${FLUX_FILTRE.prob ? "checked" : ""}> seulement les problèmes</label></div>
+    <table><thead><tr><th>Chaîne</th><th>Sûreté</th><th>Son meilleur flux</th><th>Place dans Tuliprox</th><th class="cache-mobile">Dernier test</th></tr></thead>
+    <tbody id="flux-liste"><tr><td colspan="5" class="doux">Chargement…</td></tr></tbody></table></section>
   ${e ? etatCatalogue(e) + formulaireEssai(e) : formulaireFiche(f)}`;
+}
+let FLUX = { entree: null, lignes: [], ts: 0 }, FLUX_FILTRE = { q: "", prob: false };
+const FLUX_OUVERTES = new Set();
+async function chargerFlux(entree) {
+  if (FLUX.entree !== entree || Date.now() - FLUX.ts > 30000) {
+    const lignes = await api("/api/fournisseur/flux?entree=" + encodeURIComponent(entree));
+    FLUX = { entree, lignes, ts: Date.now() };
+  }
+  afficherFlux();
+}
+function placeTuliprox(c) {
+  if (!c.sources.length) return '<span class="doux">ne la propose pas</span>';
+  const r = c.rang_global;
+  if (!r) return '<span class="pastille p-info">pas encore dans Tuliprox</span>';
+  if (r === 1) return `<span class="pastille p-ok">1re sur ${c.total}</span><div class="doux petit-texte">c'est lui que lit Stremio</div>`;
+  const p = c.premiere;
+  return `<span class="pastille p-moyen">${r}e sur ${c.total}</span>${p ? `<div class="doux petit-texte">devant : ${esc(nomEntree(p.entree))}</div>` : ""}`;
+}
+function nomEntree(entree) {
+  const f = CMP && CMP.fournisseurs.find((x) => x.entree === entree);
+  return f ? f.nom : entree;
+}
+function afficherFlux() {
+  const corps = $("#flux-liste");
+  if (!corps) return;
+  const q = FLUX_FILTRE.q.toLowerCase().trim(), prob = FLUX_FILTRE.prob;
+  const tout = FLUX.lignes, proposees = tout.filter((c) => c.sources.length);
+  const lignes = [];
+  for (const c of tout) {
+    if (q && !c.nom.toLowerCase().includes(q)) continue;
+    const s1 = c.sources[0];
+    if (prob && (!s1 || (s1.fiable && c.fiabilite >= 0.95))) continue;
+    if (!s1 && !q) continue;
+    const ouvert = s1 && FLUX_OUVERTES.has(c.cle);
+    lignes.push(`<tr class="flux" data-cle="${esc(c.cle)}" ${s1 ? 'style="cursor:pointer"' : ""}>
+      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} flux</span></td>
+      <td>${s1 ? pastilleFiab(c.fiabilite, c.sources.some((s) => s.teste)) : "—"}</td>
+      <td>${s1 ? esc(s1.titre) + '<div class="doux petit-texte">' + media(s1.info) + "</div>" : "—"}</td>
+      <td>${placeTuliprox(c)}</td>
+      <td class="cache-mobile doux petit-texte">${s1 && s1.dernier ? quand(s1.dernier.ts) + "<br>" + esc(s1.dernier.verdict) : "—"}</td></tr>`);
+    if (ouvert) lignes.push(`<tr class="detail"><td colspan="5">${detail(c)}</td></tr>`);
+  }
+  corps.innerHTML = lignes.join("") || '<tr><td colspan="5" class="doux">Aucune chaîne.</td></tr>';
+  const premiers = proposees.filter((c) => c.rang_global === 1).length;
+  const ok = proposees.filter((c) => c.sources[0].fiable).length;
+  $("#flux-resume").textContent = `${proposees.length} chaîne(s) chez lui · ${ok} sûre(s) · ${premiers} lue(s) en premier par Stremio`;
+  document.querySelectorAll("tr.flux").forEach((tr) => tr.onclick = () => {
+    const k = tr.dataset.cle; FLUX_OUVERTES.has(k) ? FLUX_OUVERTES.delete(k) : FLUX_OUVERTES.add(k); afficherFlux();
+  });
+  document.querySelectorAll("#flux-liste a.hist").forEach((a) => a.onclick = (ev) => { ev.preventDefault(); historique(a.dataset.entree, a.dataset.id, a.dataset.titre); });
 }
 function etatCatalogue(e) {
   const k = e.catalogue;
@@ -704,12 +764,20 @@ function etatCatalogue(e) {
       <div class="petit-texte doux">${k.manquantes.map(esc).join(", ")}</div></details>` : ""}`;
   return `<section class="carte" style="margin-top:14px"><h3>Catalogue <button class="petit" type="button" onclick="reverifier('${esc(e.id)}')">Revérifier</button></h3>${corps}</section>`;
 }
+function etatTuliprox(e) {
+  const t = e.etat_tuliprox;
+  if (e.dans_tuliprox) return '<div><span class="pastille p-ok">dans Tuliprox</span></div>';
+  if (e.tuliprox === false) return "";
+  if (t && !t.ok) return `<div><span class="pastille p-ko" style="white-space:normal">pas ajouté : ${esc(t.message)}</span></div>`;
+  if (t && t.ok) return `<div><span class="pastille p-info">${esc(t.message)}</span></div>`;
+  return '<div><span class="pastille p-info">ajout à Tuliprox dès que le catalogue est vérifié</span></div>';
+}
 function formulaireEssai(e) {
   const m3u = e ? e.type === "m3u" : false;
   const v = (k) => esc(e && e[k] != null ? e[k] : "");
   return `<section class="carte" style="margin-top:14px"><h3>${e ? "Réglages de l'essai" : "Nouveau fournisseur à l'essai"}</h3>
     ${e ? "" : `<p class="doux petit-texte" style="margin-top:0">Le scanner se connecte, lit son catalogue, retrouve les chaînes de votre liste
-      Tuliprox et les teste comme les autres, la nuit après l'analyse ou tout de suite avec « Comparer maintenant ». Tuliprox n'est pas modifié.</p>
+      Tuliprox et les teste comme les autres, la nuit après l'analyse ou tout de suite avec « Comparer maintenant ». Ses flux sont ajoutés à Tuliprox et classés avec les autres.</p>
       <div class="boutons" style="margin-top:0;margin-bottom:8px"><button type="button" onclick="presetIptvorg()">Toutes les chaînes gratuites iptv-org (France, non filtrées)</button></div>`}
     <form id="form-essai" autocomplete="off"><input type="hidden" name="id" value="${v("id")}">
       <div class="fiche">
@@ -733,6 +801,10 @@ function formulaireEssai(e) {
         <label>Début de l'essai<input type="date" name="debut" value="${v("debut")}"></label>
         <label>Fin de l'essai<input type="date" name="fin" value="${v("fin")}"></label>
       </div>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="tuliprox" ${!e || e.tuliprox !== false ? "checked" : ""}>
+        <span>Utiliser dans Tuliprox <span class="doux petit-texte">: ses flux rejoignent les groupes de secours et sont classés avec ceux des autres
+        fournisseurs, le meilleur en premier (c'est celui que lit Stremio). Décochez pour seulement le comparer.</span>
+        ${e ? etatTuliprox(e) : ""}</span></label>
       <label class="doux petit-texte" style="display:flex;flex-direction:column;gap:2px">Note<input type="text" name="note" value="${v("note")}" placeholder="revendeur, support, remarques…"></label>
       <div class="boutons"><button class="principal">${e ? "Enregistrer" : "Ajouter et vérifier"}</button>
         ${e ? `<button type="button" class="danger" onclick="supprimerEssai('${esc(e.id)}', '${esc(e.nom)}')">Supprimer</button>` : ""}
@@ -770,7 +842,7 @@ function brancherFormulaires() {
     const r = await api("/api/essai", Object.fromEntries(new FormData(form).entries()));
     if (!r.ok) { $("#msg-essai").innerHTML = `<span class="pastille p-ko" style="white-space:normal">${esc((r.erreurs || [r.erreur]).join(" · "))}</span>`; return; }
     $("#msg-essai").innerHTML = '<span class="pastille p-ok">Enregistré, vérification du catalogue…</span>';
-    CMP_VUE = "essai:" + r.id;
+    CMP_VUE = "essai_" + r.id;
     setTimeout(chargerComparaison, 600);
     setTimeout(chargerComparaison, 8000);
   };

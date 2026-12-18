@@ -133,8 +133,17 @@ L'onglet **Fournisseurs** compare ceux de Tuliprox et ceux que vous essayez, et 
 requête) et y retrouve les chaînes de la cible de Tuliprox : par l'identifiant du guide, puis par le nom (« FR: TF1
 FHD », « |FR| TF1 » et « TF1 (1080p) » sont TF1). Pour chaque chaîne il garde les 2 meilleurs flux annoncés
 (catégorie française, puis 4K, FHD, HD ; réglable). La page du fournisseur montre les chaînes retrouvées et la liste de
-celles qu'il n'a pas. **Tuliprox n'est pas modifié** : un essai n'entre ni dans source.yml ni dans les groupes de
-secours. Identifiants gardés dans `/data`, jamais renvoyés à l'interface.
+celles qu'il n'a pas. Identifiants gardés dans `/data`, jamais renvoyés à l'interface.
+
+**Dans Tuliprox, le meilleur flux tous fournisseurs confondus** (case « Utiliser dans Tuliprox », cochée par défaut) :
+une fois le catalogue vérifié, le scanner ajoute l'essai comme entrée de Tuliprox (`essai_<nom>`, marquée d'un
+commentaire `# ajouté par tuliprox-scanner`) dans `source.yml` et dans la source de la cible, avec le serveur choisi,
+garde une copie de l'ancien fichier dans `/data/sauvegardes` et redémarre Tuliprox. Ses flux retrouvés rejoignent les
+groupes de secours (sélecteurs `{input, name}`, dans `members` des groupes manuels et `order` des groupes auto) et sont
+classés avec ceux des autres fournisseurs : si TF1 marche mieux sur iptv-org, M6 sur le fournisseur 2 et ARTE sur le
+3, chacun passe en premier sur sa chaîne, et c'est lui que lit Stremio. Décocher la case ou supprimer l'essai retire
+son entrée (et seulement les entrées marquées). Rien n'est écrit si les comptes sont donnés en JSON
+(`TULIPROX_COMPTES`) ou si `source.yml` est en lecture seule : l'erreur s'affiche dans la fiche de l'essai.
 
 **Comparaison** : « Comparer maintenant », ou d'elle-même chaque nuit juste après l'analyse de nuit, jusqu'à 09:00
 (Réglages › Essais). Les flux des essais sont lus comme ceux de Tuliprox (même durée, même notation), chaque fournisseur
@@ -163,7 +172,9 @@ l'historique (60 jours), avec une pastille « meilleur » sur chaque ligne :
 Seuls les tests complets comptent (analyse de nuit, comparaison des essais, réparations, bouton « Tester ») : le
 contrôle rapide de journée ne lit que la 1re source. « Chaînes communes à tous » compare les fournisseurs sur les mêmes
 chaînes ; « Listes gratuites » ajoute ou retire les listes M3U. Chaque fournisseur a sa page : chaînes en panne nuit par
-nuit, celles qui tombent le plus souvent, et sa fiche (prix, dates, note). La fin d'essai est rappelée la veille par
+nuit, celles qui tombent le plus souvent, **chacun de ses flux comme sur la page Chaînes** (sûreté, meilleur flux,
+image, son, dernier test, historique en cliquant) avec **sa place dans Tuliprox** (« 1re sur 4 : c'est lui que lit
+Stremio », ou le fournisseur qui passe devant), et sa fiche (prix, dates, note). La fin d'essai est rappelée la veille par
 Telegram.
 
 Un fournisseur peut aussi être comparé en l'ajoutant comme entrée de Tuliprox (source.yml, cible, groupes de secours) :

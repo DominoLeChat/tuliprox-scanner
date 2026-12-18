@@ -158,13 +158,14 @@ class Moteur:
         self.urgences = collections.OrderedDict()     # chaînes à réparer : clé -> {ts, detail, titre}
         self.tests_immediats = collections.OrderedDict()  # « Tester » cliqué : clé -> forcer même si on regarde
         self._reparees = {}
-        self.essais_comptes = {}           # entrée « essai:… » -> comptes avec lesquels tester ses flux
+        self.essais_comptes = {}           # entrée « essai_… » -> comptes avec lesquels tester ses flux
         self._essais_verrou = threading.Lock()
         self.version = None
         self._tuliprox_ko_depuis = None
         self._tuliprox_ko_notifie = False
         self._renoter_lentes()
         self._oublier_vitesses_v1()
+        self._renommer_essais_v1()
 
     def _oublier_vitesses_v1(self):
         """Les premières versions sous-estimaient la vitesse des flux livrés par segments : ces verdicts sont oubliés."""
@@ -175,6 +176,20 @@ class Moteur:
         self.base.ecrire("mesure_v2", True)
         if n:
             log.info("%d test(s) « trop lente » ou « gel » de l'ancienne mesure oublié(s) : ils seront refaits", n)
+
+    def _renommer_essais_v1(self):
+        """Les essais s'appelaient « essai:x » : « essai_x », le nom de leur entrée dans Tuliprox, garde leur historique."""
+        if self.base.lire("essais_v2"):
+            return
+        for table in ("tests", "incidents"):
+            self.base._ex(f"UPDATE {table} SET entree='essai_' || substr(entree, 7) WHERE entree LIKE 'essai:%'")
+        corr = self.base.lire("essais_correspondances", {}) or {}
+        for c in corr.values():
+            for membres in (c.get("membres") or {}).values():
+                for m in membres:
+                    m["entree"] = m["entree"].replace("essai:", "essai_", 1)
+        self.base.ecrire("essais_correspondances", corr)
+        self.base.ecrire("essais_v2", True)
 
     def _renoter_lentes(self):
         """Les tests « trop lente » d'avant la note graduée valaient tous 0,3 : on les renote d'après leur vitesse."""
@@ -257,6 +272,36 @@ class Moteur:
         with self._verrou:
             self._cache_classement = res
         return res
+
+    def flux_fournisseur(self, entree):
+        """Chaque chaîne de la cible vue chez un fournisseur : ses flux, notés comme sur la page Chaînes, et la
+        place du meilleur d'entre eux dans le classement tous fournisseurs confondus (ce que lit Stremio)."""
+        with self._verrou:
+            groupes = list(self.groupes)
+        virtuels = self._membres_virtuels(groupes, {essais.id_de(entree)}) if essais.est_essai(entree) else {}
+        obs = self.base.observations(avec_incidents=self.reglages.incidents_reels)
+        infos, derniers = self.base.dernieres_infos()
+        incidents = self.base.nb_incidents(time.time() - 7 * 86400)
+        cl = self.classement()
+        sortie = []
+        for g in groupes:
+            membres = [m for m in g["membres"] if m["entree"] == entree] + list(virtuels.get(g["cle"], []))
+            ligne = {"cle": g["cle"], "nom": g["nom"], "theme": g["theme"], "logo": g["logo"], "sources": []}
+            if membres:
+                ligne["sources"] = classement.classer_groupe(membres, obs, infos, derniers, incidents, self.reglages)
+                ligne["fiabilite"] = round(classement.fiabilite_chaine(ligne["sources"]), 3)
+            tous = cl.get(g["cle"], [])
+            ligne["total"] = len(tous)
+            if tous:
+                ligne["premiere"] = {"entree": tous[0]["entree"], "titre": tous[0].get("titre")}
+            for s in ligne["sources"]:
+                rang = next((t["rang"] for t in tous if t["entree"] == s["entree"]
+                             and str(t["stream_id"]) == str(s["stream_id"])), None)
+                s["rang_global"] = rang
+            rangs = [s["rang_global"] for s in ligne["sources"] if s.get("rang_global")]
+            ligne["rang_global"] = min(rangs) if rangs else None
+            sortie.append(ligne)
+        return sortie
 
     def invalider(self):
         with self._verrou:
@@ -344,8 +389,8 @@ class Moteur:
                 travail.attente_fin()
 
     def _comptes_pour(self, entree, genre):
-        if essais.est_essai(entree):
-            return self.essais_comptes.get(entree) or []
+        if essais.est_essai(entree) and not self.comptes.get(entree) and entree not in self.listes:
+            return self.essais_comptes.get(entree) or []      # essai pas (encore) dans Tuliprox
         if entree in self.listes and not self.comptes.get(entree):
             return [self.listes[entree]]
         comptes = self.comptes.get(entree) or []
@@ -1165,15 +1210,14 @@ class Moteur:
         # les fournisseurs à l'essai rejoignent la comparaison avec les flux retrouvés chez eux
         tous_essais, corr = self.essais(), self.correspondances_essais()
         if tous_essais:
-            groupes = [dict(g, membres=g["membres"] + [m for i, c in corr.items() if i in tous_essais
-                                                       for m in (c.get("membres") or {}).get(g["cle"], [])])
-                       for g in groupes]
+            virtuels = self._membres_virtuels(groupes)
+            groupes = [dict(g, membres=g["membres"] + virtuels.get(g["cle"], [])) for g in groupes]
         comptes = dict(self.comptes)
         fiches = dict(self.fiches_fournisseurs())
         listes = set(self.listes)
         for i, e in tous_essais.items():
             entree = essais.entree_de(i)
-            comptes[entree] = [SimpleNamespace(nom=e.get("nom") or i)]
+            comptes[entree] = [SimpleNamespace(nom=e.get("nom") or i)]      # pour ses infos (expiration…)
             fiches[entree] = {k: e[k] for k in ("nom", "prix", "debut", "fin", "note") if e.get(k) is not None}
             if e.get("type") == "m3u":
                 listes.add(entree)
@@ -1183,6 +1227,7 @@ class Moteur:
                                    maintenant, communes=communes, avec_listes=avec_listes)
         for f in res["fournisseurs"]:
             f["essai"] = essais.est_essai(f["entree"])
+            f["dans_tuliprox"] = self._dans_tuliprox(f["entree"])
         res["meilleurs"] = comparaison.meilleurs(res["fournisseurs"])
         res["periode"] = periode
         cache = {k: v for k, v in cache.items() if time.time() - v[0] < 60}
@@ -1210,7 +1255,36 @@ class Moteur:
 
     def essais_publics(self):
         corr = self.correspondances_essais()
-        return [essais.public(e, corr.get(i)) for i, e in sorted(self.essais().items(), key=lambda x: x[1].get("cree", 0))]
+        etat = self.base.lire("essais_tuliprox", {}) or {}
+        sortie = []
+        for i, e in sorted(self.essais().items(), key=lambda x: x[1].get("cree", 0)):
+            p = essais.public(e, corr.get(i))
+            p["dans_tuliprox"] = self._dans_tuliprox(essais.entree_de(i))
+            p["etat_tuliprox"] = etat.get(i)
+            sortie.append(p)
+        return sortie
+
+    def _entree_connue(self, entree):
+        """L'entrée existe dans la config de Tuliprox (source.yml)."""
+        return bool(self.comptes.get(entree)) or entree in self.listes
+
+    def _dans_tuliprox(self, entree):
+        """Tuliprox a des flux de cette entrée dans ses groupes de secours."""
+        if not essais.est_essai(entree):
+            return self._entree_connue(entree)
+        return any(m["entree"] == entree for g in list(self.groupes) for m in g["membres"])
+
+    def _membres_virtuels(self, groupes, ids=None):
+        """Flux retrouvés chez les essais que Tuliprox n'a pas (encore) dans ses groupes : on les teste quand même,
+        pour que la comparaison ne perde rien entre l'ajout à source.yml et leur arrivée dans les groupes."""
+        corr = self.correspondances_essais()
+        res = {}
+        for g in groupes:
+            presents = {(m["entree"], str(m["stream_id"])) for m in g["membres"]}
+            res[g["cle"]] = [m for i, c in corr.items() if ids is None or i in ids
+                             for m in (c.get("membres") or {}).get(g["cle"], [])
+                             if (m["entree"], str(m["stream_id"])) not in presents]
+        return res
 
     def enregistrer_essai(self, valeurs):
         """Crée ou modifie un fournisseur à l'essai. Renvoie (id, erreurs)."""
@@ -1222,7 +1296,8 @@ class Moteur:
         erreurs = []
         if not nom:
             erreurs.append("nom : obligatoire")
-        e = dict(ancien, nom=nom, type=type_)
+        e = dict(ancien, nom=nom, type=type_,
+                 tuliprox=valeurs.get("tuliprox") in (True, "on", "1", "true", 1))
         if type_ == "m3u":
             url = str(valeurs.get("url_m3u") or "").strip()
             if not re.match(r"^https?://\S+$", url):
@@ -1255,6 +1330,7 @@ class Moteur:
         self.base.ecrire("essais", tous)
         self._cache_comparaison = {}
         log.info("Fournisseur à l'essai « %s » enregistré", nom)
+        self._essais_integres_ts = 0                     # ajout/retrait dans Tuliprox au prochain tour
         threading.Thread(target=self.preparer_essai, args=(id_,), name="essai", daemon=True).start()
         return id_, []
 
@@ -1269,6 +1345,7 @@ class Moteur:
         self.base.ecrire("essais_correspondances", corr)
         self.essais_comptes.pop(essais.entree_de(id_), None)
         self._cache_comparaison = {}
+        self._essais_integres_ts = 0
         log.info("Fournisseur à l'essai « %s » supprimé (ses tests restent dans l'historique 60 jours)", nom)
         return True
 
@@ -1294,11 +1371,12 @@ class Moteur:
 
     def _groupes_essais(self):
         """Les chaînes de la cible avec, pour membres, les flux retrouvés chez les fournisseurs à l'essai."""
-        corr = self.correspondances_essais()
-        ids = set(self.essais())
+        groupes = list(self.groupes)
+        virtuels = self._membres_virtuels(groupes, set(self.essais()))
         res = []
-        for g in self.groupes:
-            membres = [m for i, c in corr.items() if i in ids for m in (c.get("membres") or {}).get(g["cle"], [])]
+        for g in groupes:
+            membres = [m for m in g["membres"] if essais.est_essai(m["entree"])]        # essais déjà dans Tuliprox
+            membres += virtuels.get(g["cle"], [])
             if membres:
                 res.append({"cle": g["cle"], "nom": g["nom"], "membres": membres})
         return res
@@ -1346,7 +1424,7 @@ class Moteur:
         auto = {c["auto_key"]: c for c in neuves.get("auto_overrides", [])}
         manuels = {m["id"]: m for m in neuves.get("groups", [])}
         ignores = 0
-        listes = set(self.listes)
+        listes = set(self.listes) | {e for e in getattr(self, "comptes", {}) if essais.est_essai(e)}
         gratuites = self._sources_gratuites_a_ajouter()
         for g in self.groupes:
             sources = ordre.get(g["cle"])
@@ -1382,6 +1460,11 @@ class Moteur:
                     if sel is not None:
                         places.add(id(sel))
                         membres.append(sel)
+                for x in self._flux_essais_a_ajouter(g):
+                    if not any(y.get("input") == x["input"] and (y.get("name") or "").casefold() == x["name"].casefold()
+                               for y in selecteurs):
+                        selecteurs.append(x)
+                        log.info("%s : flux d'essai « %s » ajouté au groupe", g["nom"], x["name"])
                 mg["members"] = membres + [x for x in selecteurs if id(x) not in places]
                 mg["policy"] = "priority"
             else:
@@ -1391,7 +1474,8 @@ class Moteur:
                     neuves.setdefault("auto_overrides", []).append(entree)
                     auto[g["cle"]] = entree
                 entree["policy"] = "priority"
-                entree["order"] = refs
+                # flux d'essais pas encore dans le groupe automatique : ajoutés en fin d'ordre, Tuliprox les résout
+                entree["order"] = refs + self._flux_essais_a_ajouter(g)
         if ignores:
             log.info("%d groupe(s) manuel(s) à sélecteurs laissé(s) tel(s) quel(s)", ignores)
         return neuves
@@ -1449,6 +1533,105 @@ class Moteur:
         self.notif.envoyer("serveur", f"🆓 <b>Sources gratuites</b> : entrée {sources_gratuites.NOM_ENTREE} ajoutée à "
                                       f"Tuliprox, ses flux rejoignent les groupes de secours.")
         return {"ok": True, "message": "entrée des sources gratuites ajoutée et Tuliprox redémarré", "sauvegarde": copie}
+
+    def _redemarrer_tuliprox(self, libelle):
+        """Redémarre Tuliprox quand personne ne regarde, puis recharge comptes et chaînes. (ok, message)"""
+        travail = Travail("serveurs", libelle, 1)
+        with self._verrou:
+            self.travail = travail
+        try:
+            self._attendre_libre(travail)          # jamais pendant un visionnage
+            ok, msg = serveurs.redemarrer_tuliprox()
+        finally:
+            with self._verrou:
+                self.travail = None
+        self._recharger_comptes()
+        if not ok:
+            return False, msg
+        log.info("%s ; attente du retour de Tuliprox…", msg)
+        time.sleep(15)
+        for _ in range(60):
+            if self.charger_groupes():
+                break
+            time.sleep(5)
+        self.invalider()
+        self._cache_comparaison = {}
+        return True, msg
+
+    def integrer_essais(self, force=False):
+        """Met dans Tuliprox les essais cochés « dans Tuliprox » (et retire ceux décochés ou supprimés) : leurs flux
+        rejoignent les groupes de secours et sont classés avec les autres, le meilleur en premier."""
+        if not force and time.time() - getattr(self, "_essais_integres_ts", 0) < 600:
+            return None
+        self._essais_integres_ts = time.time()
+        if self.cx.comptes_json:
+            return None                    # comptes donnés en JSON : source.yml n'est pas utilisé
+        try:
+            noms, marquees = essais.entrees_du_source(self.cx.source_yml)
+        except (OSError, ValueError) as e:
+            log.debug("source.yml illisible : %s", e)
+            return None
+        tous, corr = self.essais(), self.correspondances_essais()
+        voulus = {essais.entree_de(i): i for i, e in tous.items() if e.get("tuliprox", True)}
+        etat = self.base.lire("essais_tuliprox", {}) or {}
+        faits, erreurs = [], []
+        for entree, i in voulus.items():
+            if entree in noms:
+                continue
+            serveur = (corr.get(i) or {}).get("serveur")
+            if tous[i].get("type") != "m3u" and not serveur:
+                continue                   # catalogue pas encore vérifié, ou aucun serveur n'accepte le compte
+            try:
+                copie = essais.ajouter_a_tuliprox(self.cx.source_yml, tous[i], serveur, self.cx.cible)
+                faits.append(f"{tous[i]['nom']} ajouté")
+                etat[i] = {"ok": True, "ts": time.time(), "message": "ajouté à Tuliprox", "sauvegarde": copie}
+                log.warning("source.yml : essai « %s » ajouté (entrée %s), sauvegarde : %s", tous[i]["nom"], entree, copie)
+            except (OSError, ValueError) as e:
+                msg = str(e) + (" (source.yml monté en lecture seule : retirez « :ro »)"
+                                if isinstance(e, OSError) and e.errno in (30, 13) else "")
+                etat[i] = {"ok": False, "ts": time.time(), "message": msg}
+                erreurs.append(f"{tous[i]['nom']} : {msg}")
+                log.error("Essai %s non ajouté à Tuliprox : %s", tous[i]["nom"], msg)
+        for entree in marquees - set(voulus):
+            try:
+                copie = essais.retirer_de_tuliprox(self.cx.source_yml, entree)
+                if copie:
+                    faits.append(f"{entree} retiré")
+                    log.warning("source.yml : entrée %s retirée (essai supprimé ou décoché), sauvegarde : %s", entree, copie)
+            except (OSError, ValueError) as e:
+                erreurs.append(f"{entree} : {e}")
+                log.error("Entrée %s non retirée de Tuliprox : %s", entree, e)
+        self.base.ecrire("essais_tuliprox", etat)
+        if not faits:
+            return None
+        ok, msg = self._redemarrer_tuliprox("Redémarrage de Tuliprox (fournisseurs à l'essai)")
+        texte = ", ".join(faits) + (" ; Tuliprox redémarré" if ok else f" ; {msg} : redémarrez Tuliprox vous-même")
+        for i in voulus.values():
+            if i in etat and etat[i].get("ok"):
+                etat[i]["message"] = "dans Tuliprox" if ok else f"ajouté à source.yml, Tuliprox à redémarrer ({msg})"
+        self.base.ecrire("essais_tuliprox", etat)
+        self.notif.envoyer("serveur", f"🧪 <b>Fournisseurs à l'essai</b> : {esc(texte)}. Leurs flux sont classés avec les "
+                                      f"autres dans les groupes de secours.")
+        if ok:
+            self.appliquer_si_besoin(force=True)          # leurs flux rejoignent les groupes tout de suite
+        return {"ok": ok, "message": texte, "erreurs": erreurs}
+
+    def _flux_essais_a_ajouter(self, g):
+        """Flux d'essais dans Tuliprox retrouvés pour ce groupe mais pas encore membres : sélecteurs {input, name}."""
+        if not hasattr(self, "base"):
+            return []
+        corr = self.correspondances_essais()
+        presents = {(mb["entree"], (mb.get("titre") or "").casefold()) for mb in g["membres"]} | \
+            {(mb["entree"], (mb.get("nom") or "").casefold()) for mb in g["membres"]}
+        res = []
+        for i, e in self.essais().items():
+            entree = essais.entree_de(i)
+            if not e.get("tuliprox", True) or not self._entree_connue(entree):
+                continue
+            for m in (corr.get(i) or {}).get("membres", {}).get(g["cle"], []):
+                if (entree, m["titre"].casefold()) not in presents:
+                    res.append({"input": entree, "name": m["titre"]})
+        return res
 
     def appliquer(self):
         if not self.groupes:
@@ -1591,6 +1774,7 @@ class Moteur:
             self.synchroniser_sante()
         if not self.travail and not self.occupe:
             self.ajouter_entree_gratuite()
+            self.integrer_essais()
         self.appliquer_si_besoin()
         self.maj_masquage()
 

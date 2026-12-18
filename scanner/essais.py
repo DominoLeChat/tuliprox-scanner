@@ -20,7 +20,7 @@ from .fournisseur import Compte, lire_m3u
 
 log = logging.getLogger("essais")
 _OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-PREFIXE = "essai:"
+PREFIXE = "essai_"            # aussi le nom de l'entrée dans Tuliprox quand l'essai y est ajouté
 IPTVORG_FRANCE = "https://iptv-org.github.io/iptv/countries/fr.m3u"
 CATALOGUE_MAX_OCTETS = 80_000_000
 
@@ -33,6 +33,10 @@ QUALITE_NOM = [(re.compile(r"\b(4k|uhd|2160p?)\b"), 4), (re.compile(r"\b(fhd|108
 # -- identité et saisie -------------------------------------------------------------------------------------------
 def entree_de(id_):
     return PREFIXE + id_
+
+
+def id_de(entree):
+    return entree[len(PREFIXE):] if est_essai(entree) else None
 
 
 def est_essai(entree):
@@ -294,3 +298,147 @@ def _n(x):
     if x is None:
         return "?"
     return f"{x:.1f}".replace(".", ",").replace(",0", "") if isinstance(x, float) else str(x)
+
+
+# -- dans Tuliprox ------------------------------------------------------------------------------------------------
+MARQUE = "# ajouté par tuliprox-scanner : fournisseur à l'essai"
+
+
+def _texte_yaml(valeur):
+    return json.dumps(str(valeur), ensure_ascii=False)      # une chaîne JSON est une chaîne YAML valide
+
+
+def entrees_du_source(chemin):
+    """{nom: entrée} des entrées de source.yml, et l'ensemble de celles ajoutées par le scanner pour un essai."""
+    import yaml
+    with open(chemin, encoding="utf-8") as f:
+        texte = f.read()
+    doc = yaml.safe_load(texte) or {}
+    noms = {e.get("name"): e for e in doc.get("inputs") or [] if isinstance(e, dict)}
+    marquees = set(re.findall(r"^\s*-\s+name:\s*(\S+)\s+" + re.escape(MARQUE), texte, re.M))
+    return noms, marquees
+
+
+def ajouter_a_tuliprox(chemin, essai, serveur, cible):
+    """Ajoute l'essai comme entrée de source.yml, rattachée à la source de la cible. Renvoie la copie de sauvegarde,
+    ou None s'il y est déjà. Lève ValueError si le fichier ne s'y prête pas."""
+    import yaml
+    from . import sources_gratuites as sg
+    nom = entree_de(essai["id"])
+    with open(chemin, encoding="utf-8") as f:
+        texte = f.read()
+    avant = yaml.safe_load(texte) or {}
+    if any(isinstance(e, dict) and e.get("name") == nom for e in avant.get("inputs") or []):
+        return None
+    index_source = next((k for k, s in enumerate(avant.get("sources") or [])
+                         if any(isinstance(t, dict) and t.get("name") == cible for t in s.get("targets") or [])), None)
+    if index_source is None:
+        raise ValueError(f"cible « {cible} » introuvable dans sources")
+    lignes = texte.split("\n")
+    debut, fin = sg._bloc_haut(lignes, "inputs")
+    if debut is None:
+        raise ValueError("bloc inputs introuvable")
+    _e, retrait = sg._elements(lignes, debut, fin)
+    retrait = "  " if retrait is None else " " * retrait
+    r = retrait + "  "
+    if essai.get("type") == "m3u":
+        bloc = [f"{retrait}- name: {nom}  {MARQUE}", f"{r}type: m3u", f"{r}url: {_texte_yaml(essai['url_m3u'])}"]
+    else:
+        if not serveur:
+            raise ValueError("aucun serveur n'accepte le compte")
+        bloc = [f"{retrait}- name: {nom}  {MARQUE}", f"{r}type: xtream", f"{r}url: {_texte_yaml(serveur)}",
+                f"{r}username: {_texte_yaml(essai['utilisateur'])}", f"{r}password: {_texte_yaml(essai['mot_de_passe'])}"]
+    lignes[fin:fin] = bloc
+    debut, fin = sg._bloc_haut(lignes, "sources")
+    if debut is None:
+        raise ValueError("bloc sources introuvable")
+    elements, _r = sg._elements(lignes, debut, fin)
+    fin_elt = elements[index_source + 1] if index_source + 1 < len(elements) else fin
+    if index_source >= len(elements) or not sg._ajouter_a_la_liste_inputs(lignes, elements[index_source], fin_elt, nom):
+        raise ValueError("liste inputs de la cible illisible")
+    neuf = "\n".join(lignes)
+    apres = yaml.safe_load(neuf) or {}
+    ajoutee = next((e for e in apres.get("inputs") or [] if isinstance(e, dict) and e.get("name") == nom), None)
+    attendu = {"type": "m3u", "url": essai.get("url_m3u")} if essai.get("type") == "m3u" else \
+        {"type": "xtream", "url": serveur, "username": essai["utilisateur"], "password": essai["mot_de_passe"]}
+    if not ajoutee or any(ajoutee.get(k) != v for k, v in attendu.items()):
+        raise ValueError("vérification échouée : entrée mal écrite")
+    _verifier_le_reste(avant, apres, nom, index_source, ajout=True)
+    return _ecrire(chemin, neuf)
+
+
+def retirer_de_tuliprox(chemin, nom):
+    """Retire une entrée ajoutée par le scanner (et seulement elle) de source.yml et des sources. Renvoie la copie de
+    sauvegarde, ou None si elle n'y est pas."""
+    import yaml
+    from . import sources_gratuites as sg
+    with open(chemin, encoding="utf-8") as f:
+        texte = f.read()
+    avant = yaml.safe_load(texte) or {}
+    lignes = texte.split("\n")
+    debut, fin = sg._bloc_haut(lignes, "inputs")
+    if debut is None:
+        return None
+    elements, _r = sg._elements(lignes, debut, fin)
+    tete = next((i for i in elements if re.match(rf"^\s*-\s+name:\s*{re.escape(nom)}\s+{re.escape(MARQUE)}", lignes[i])),
+                None)
+    if tete is None:
+        return None
+    suite = [i for i in elements if i > tete]
+    del lignes[tete:suite[0] if suite else fin]
+    # la liste inputs des sources : « - nom » sur sa ligne, ou dans [a, nom, b]
+    neuf_lignes = []
+    for l in lignes:
+        if re.match(rf"^\s*-\s+{re.escape(nom)}\s*(#.*)?$", l):
+            continue
+        m = re.match(r"^(\s*(?:-\s+)?inputs:\s*)\[(.*)\](.*)$", l)
+        if m:
+            elts = [x.strip() for x in m.group(2).split(",") if x.strip() and x.strip() != nom]
+            l = f"{m.group(1)}[{', '.join(elts)}]{m.group(3)}"
+        neuf_lignes.append(l)
+    neuf = "\n".join(neuf_lignes)
+    apres = yaml.safe_load(neuf) or {}
+    if any(isinstance(e, dict) and e.get("name") == nom for e in apres.get("inputs") or []):
+        raise ValueError("vérification échouée : entrée toujours là")
+    if [e for e in avant.get("inputs") or [] if not (isinstance(e, dict) and e.get("name") == nom)] != apres.get("inputs"):
+        raise ValueError("vérification échouée : les autres entrées auraient changé")
+    for a, b in zip(avant.get("sources") or [], apres.get("sources") or []):
+        if [x for x in a.get("inputs") or [] if x != nom] != list(b.get("inputs") or []) or \
+                {k: v for k, v in a.items() if k != "inputs"} != {k: v for k, v in b.items() if k != "inputs"}:
+            raise ValueError("vérification échouée : une source aurait changé")
+    for cle in set(avant) | set(apres):
+        if cle not in ("inputs", "sources") and avant.get(cle) != apres.get(cle):
+            raise ValueError(f"vérification échouée : la section {cle} aurait changé")
+    return _ecrire(chemin, neuf)
+
+
+def _verifier_le_reste(avant, apres, nom, index_source, ajout):
+    autres = [e for e in apres.get("inputs") or [] if not (isinstance(e, dict) and e.get("name") == nom)]
+    if autres != avant.get("inputs"):
+        raise ValueError("vérification échouée : les autres entrées auraient changé")
+    sa, sb = avant.get("sources") or [], apres.get("sources") or []
+    if len(sa) != len(sb):
+        raise ValueError("vérification échouée : sources")
+    for k, (a, b) in enumerate(zip(sa, sb)):
+        attendu = list(a.get("inputs") or []) + ([nom] if k == index_source and ajout else [])
+        if list(b.get("inputs") or []) != attendu or \
+                {c: v for c, v in a.items() if c != "inputs"} != {c: v for c, v in b.items() if c != "inputs"}:
+            raise ValueError("vérification échouée : une source aurait changé")
+    for cle in set(avant) | set(apres):
+        if cle not in ("inputs", "sources") and avant.get(cle) != apres.get(cle):
+            raise ValueError(f"vérification échouée : la section {cle} aurait changé")
+
+
+def _ecrire(chemin, neuf):
+    import os
+    import shutil
+    from .reglages import DONNEES
+    dossier = os.path.join(DONNEES, "sauvegardes")
+    os.makedirs(dossier, exist_ok=True)
+    copie = os.path.join(dossier, time.strftime("source-%Y%m%d-%H%M%S.yml"))
+    shutil.copyfile(chemin, copie)
+    with open(chemin, "r+", encoding="utf-8") as f:       # sur place : un fichier monté seul ne se remplace pas
+        f.seek(0)
+        f.write(neuf)
+        f.truncate()
+    return copie
