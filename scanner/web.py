@@ -87,6 +87,10 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                             "source_modifiable": os.access(connexion.source_yml, os.W_OK),
                             "comptes": [{k: c[k] for k in ("utilisateur", "urls", "actuelle", "nom")}
                                         for c in moteur._comptes_a_comparer()]})
+            elif url.path == "/api/comparaison":
+                q = parse_qs(url.query)
+                self._json(moteur.comparaison(q.get("periode", ["30"])[0], q.get("communes", ["0"])[0] == "1",
+                                              q.get("listes", ["1"])[0] != "0"))
             elif url.path == "/api/journal":
                 self._json(list(journal.lignes))
             elif url.path == "/api/historique":
@@ -109,6 +113,9 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                 if not erreurs:
                     moteur.invalider()
                     logging.getLogger("web").info("Réglages enregistrés")
+                self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
+            elif url.path == "/api/fournisseur":
+                erreurs = moteur.modifier_fiche(str(corps.get("entree") or ""), corps)
                 self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
             elif url.path == "/api/action":
                 genre = corps.get("action")

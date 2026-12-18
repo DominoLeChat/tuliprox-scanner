@@ -10,7 +10,7 @@ import random
 import threading
 import time
 
-from . import classement, masquage, serveurs
+from . import classement, comparaison, masquage, serveurs
 from .garde import Garde
 from .notifications import Notifications, esc
 from . import sources_gratuites
@@ -271,7 +271,7 @@ class Moteur:
         def mesure():
             if url is None:
                 return Mesure(erreur="absente de la liste M3U de l'entrée")
-            if garde and not garde.attendre(compte.utilisateur, travail):
+            if garde and not garde.attendre(compte.utilisateur, travail, compte.entree):
                 return Mesure(interrompue=True)
             m = mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
                         rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
@@ -628,7 +628,7 @@ class Moteur:
             # 1. l'URL répond-elle et accepte-t-elle le compte ?  2. « ping » des URL qui marchent
             for i, url in enumerate(c["urls"]):
                 res["phase"] = f"connexion et temps de réponse : URL {i + 1}/{len(c['urls'])} ({url})"
-                if not self.garde.attendre(c["utilisateur"], travail):
+                if not self.garde.attendre(c["utilisateur"], travail, c["entree"]):
                     return
                 info = serveurs.connexion(url, c["utilisateur"], c["mot_de_passe"])
                 if info.get("ok") or info.get("http"):     # un serveur qui refuse ce compte n'est pas un signal
@@ -636,7 +636,7 @@ class Moteur:
                 ligne = {"url": url, "connexion": info, "tests": []}
                 if info.get("ok"):
                     ligne["latence_ms"] = serveurs.latence(url, c["utilisateur"], c["mot_de_passe"],
-                                                           avant=lambda: self.garde.attendre(c["utilisateur"], travail))
+                                                           avant=lambda: self.garde.attendre(c["utilisateur"], travail, c["entree"]))
                     log.info("%s sur %s : connexion OK, %s ms", c["nom"], url, ligne["latence_ms"])
                 else:
                     (log.info if info.get("refuse") else log.warning)("%s sur %s : %s", c["nom"], url, info.get("erreur"))
@@ -664,7 +664,7 @@ class Moteur:
                                                               "source": f"{src['titre']} @ {ligne['url']}",
                                                               "depuis": time.time()}
                         try:
-                            if not self.garde.attendre(c["utilisateur"], travail):
+                            if not self.garde.attendre(c["utilisateur"], travail, c["entree"]):
                                 return
                             m = mesurer(compte.url_flux(src["provider_id"]), observation_s=r.controle_s,
                                         rafale_max_s=30, demarrage_max_s=r.demarrage_max_s,
@@ -1039,7 +1039,7 @@ class Moteur:
                 if c.utilisateur in vus:
                     continue
                 vus.add(c.utilisateur)
-                if not self.garde.attendre(c.utilisateur):
+                if not self.garde.attendre(c.utilisateur, fournisseur=c.entree):
                     continue
                 r = serveurs.connexion(serveurs.normaliser(c.url), c.utilisateur, c.mot_de_passe)
                 if r.get("http") and not r.get("refuse"):
@@ -1057,7 +1057,97 @@ class Moteur:
                                                      f"({esc(r.get('erreur'))}) : abonnement expiré ?",
                                        cle=f"refus:{c.nom}", une_fois_par_h=24)
         self.base.ecrire("comptes_info", infos)
+        try:
+            self._rappeler_fins_essai()
+        except Exception:
+            log.exception("Rappel de fin d'essai impossible")
         return infos
+
+    # == comparaison des fournisseurs ===========================================================================
+    def fiches_fournisseurs(self):
+        """{entrée: {nom, prix, debut, fin, note}} saisies dans l'onglet Comparer."""
+        return self.base.lire("fournisseurs", {}) or {}
+
+    def modifier_fiche(self, entree, valeurs):
+        """Nom affiché, prix par mois, dates d'essai et note libre d'un fournisseur. Renvoie les erreurs."""
+        connues = set(self.comptes) | set(self.listes) | {mb["entree"] for g in self.groupes for mb in g["membres"]}
+        if entree not in connues:
+            return ["fournisseur inconnu"]
+        fiche, erreurs = {}, []
+        nom = str(valeurs.get("nom") or "").strip()[:60]
+        if nom:
+            fiche["nom"] = nom
+        prix = str(valeurs.get("prix") if valeurs.get("prix") is not None else "").strip().replace(",", ".")
+        if prix:
+            try:
+                fiche["prix"] = round(float(prix), 2)
+                if not 0 <= fiche["prix"] <= 1000:
+                    raise ValueError
+            except ValueError:
+                erreurs.append("prix : un nombre entre 0 et 1000")
+        for cle in ("debut", "fin"):
+            v = str(valeurs.get(cle) or "").strip()
+            if v:
+                try:
+                    dt.date.fromisoformat(v)
+                    fiche[cle] = v
+                except ValueError:
+                    erreurs.append(f"{cle} : date AAAA-MM-JJ")
+        note = str(valeurs.get("note") or "").strip()[:300]
+        if note:
+            fiche["note"] = note
+        if erreurs:
+            return erreurs
+        fiches = self.fiches_fournisseurs()
+        fiches[entree] = fiche
+        self.base.ecrire("fournisseurs", fiches)
+        self._cache_comparaison = {}
+        return []
+
+    def debut_periode(self, periode, maintenant=None):
+        """Début de la période de comparaison : « 7 », « 30 » (jours), « essai » (1er début d'essai saisi), « tout »."""
+        maintenant = maintenant or time.time()
+        if periode == "essai":
+            debuts = [f["debut"] for f in self.fiches_fournisseurs().values() if f.get("debut")]
+            if debuts:
+                return dt.datetime.fromisoformat(min(debuts)).timestamp()
+            periode = "30"
+        if periode == "tout":
+            return self.base.premier_test() or maintenant - 30 * 86400
+        try:
+            jours = max(1, min(60, int(periode)))
+        except (TypeError, ValueError):
+            jours = 30
+        return maintenant - jours * 86400
+
+    def comparaison(self, periode="30", communes=False, avec_listes=True):
+        cle = (periode, communes, avec_listes)
+        cache = getattr(self, "_cache_comparaison", None) or {}
+        if cle in cache and time.time() - cache[cle][0] < 60:
+            return cache[cle][1]
+        maintenant = time.time()
+        depuis = self.debut_periode(periode, maintenant)
+        with self._verrou:
+            groupes = list(self.groupes)
+        res = comparaison.comparer(groupes, self.base.tests_depuis(depuis), self.base.incidents_depuis(depuis),
+                                   self.classement() if groupes else {}, self.comptes, set(self.listes),
+                                   self.base.lire("comptes_info", {}) or {}, self.fiches_fournisseurs(), depuis,
+                                   maintenant, communes=communes, avec_listes=avec_listes)
+        res["periode"] = periode
+        cache = {k: v for k, v in cache.items() if time.time() - v[0] < 60}
+        cache[cle] = (time.time(), res)
+        self._cache_comparaison = cache
+        return res
+
+    def _rappeler_fins_essai(self):
+        """Notification la veille de la fin d'essai saisie pour un fournisseur."""
+        demain = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        for entree, f in self.fiches_fournisseurs().items():
+            if f.get("fin") in (dt.date.today().isoformat(), demain):
+                quand = "aujourd'hui" if f["fin"] == dt.date.today().isoformat() else "demain"
+                self.notif.envoyer("expiration", f"🧪 <b>Essai {esc(f.get('nom') or entree)}</b> : se termine {quand} "
+                                                 f"({f['fin']}). Le comparatif est dans l'onglet Comparer.",
+                                   cle=f"essai:{entree}:{f['fin']}")
 
     # == envoi de l'ordre à Tuliprox =============================================================================
     def appliquer_si_besoin(self, force=False):
