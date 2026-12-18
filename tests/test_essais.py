@@ -104,5 +104,99 @@ class TestEnregistrement(unittest.TestCase):
         self.assertEqual(self.moteur.essais(), {})
 
 
+SOURCE = """inputs:
+  - name: motherboard   # fournisseur
+    type: xtream
+    url: http://p.example
+    username: u
+    password: p
+sources:
+  - inputs:
+      - motherboard
+    targets:
+      - name: france_tv
+"""
+
+
+class TestDansTuliprox(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        from unittest import mock
+        self.dossier = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dossier)
+        p = mock.patch("scanner.reglages.DONNEES", self.dossier)
+        p.start()
+        self.addCleanup(p.stop)
+        self.chemin = os.path.join(self.dossier, "source.yml")
+        with open(self.chemin, "w", encoding="utf-8") as f:
+            f.write(SOURCE)
+
+    def lire(self):
+        with open(self.chemin, encoding="utf-8") as f:
+            return f.read()
+
+    def test_ajout_puis_retrait(self):
+        import yaml
+        essai = {"id": "nova", "nom": "Nova", "type": "xtream", "utilisateur": "jean", "mot_de_passe": 'p"#: x'}
+        essais.ajouter_a_tuliprox(self.chemin, essai, "http://nova.tv:8080", "france_tv")
+        doc = yaml.safe_load(self.lire())
+        self.assertEqual(doc["inputs"][-1], {"name": "essai_nova", "type": "xtream", "url": "http://nova.tv:8080",
+                                             "username": "jean", "password": 'p"#: x'})
+        self.assertEqual(doc["sources"][0]["inputs"], ["motherboard", "essai_nova"])
+        noms, marquees = essais.entrees_du_source(self.chemin)
+        self.assertIn("essai_nova", noms)
+        self.assertEqual(marquees, {"essai_nova"})
+        essais.retirer_de_tuliprox(self.chemin, "essai_nova")
+        self.assertEqual(self.lire(), SOURCE)
+
+    def test_ne_retire_que_ses_entrees(self):
+        self.assertFalse(essais.retirer_de_tuliprox(self.chemin, "motherboard"))
+        self.assertEqual(self.lire(), SOURCE)
+
+
+class TestFluxParFournisseur(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.base = Base(os.path.join(d, "s.db"))
+        groupes = [dict(g, theme="", logo="") for g in GROUPES]
+        groupes[0] = dict(groupes[0], membres=groupes[0]["membres"] + [
+            {"entree": "essai_nova", "stream_id": "11", "titre": "TF1 HD", "nom": "TF1"}])
+        self.moteur = Moteur(SimpleNamespace(cible="france_tv"), Reglages(os.path.join(d, "r.json")), self.base, None,
+                             {"mb": [object()], "essai_nova": [object()]}, {})
+        self.moteur.groupes = groupes
+        self.base.ecrire("essais", {"nova": {"id": "nova", "nom": "Nova", "type": "xtream"},
+                                    "libre": {"id": "libre", "nom": "Libre", "type": "m3u", "tuliprox": False}})
+        self.base.ecrire("essais_correspondances", {
+            "nova": {"membres": {"tf1": [{"entree": "essai_nova", "stream_id": "11", "titre": "TF1 HD"}],
+                                 "bfm": [{"entree": "essai_nova", "stream_id": "20", "titre": "FR: BFMTV FHD"}]}},
+            "libre": {"membres": {"c8": [{"entree": "essai_libre", "stream_id": "c8", "titre": "C8"}]}}})
+
+    def test_flux_et_place(self):
+        # le flux de Nova est meilleur que celui de mb : 1er de TF1, donc lu par Stremio
+        self.base.ajouter_test("mb", "1", "mb", "complet", 0.2, 1, "gels", {"vcodec": "h264", "hauteur": 480})
+        self.base.ajouter_test("essai_nova", "11", "nova", "complet", 1.0, 1, "ok", {"vcodec": "h264", "hauteur": 1080})
+        lignes = {l["cle"]: l for l in self.moteur.flux_fournisseur("essai_nova")}
+        self.assertEqual([s["stream_id"] for s in lignes["tf1"]["sources"]], ["11"])
+        self.assertEqual((lignes["tf1"]["rang_global"], lignes["tf1"]["total"]), (1, 2))
+        # son BFM retrouvé n'est pas (encore) dans les groupes de Tuliprox : montré et testé, sans place
+        self.assertEqual([s["stream_id"] for s in lignes["bfm"]["sources"]], ["20"])
+        self.assertIsNone(lignes["bfm"]["rang_global"])
+        self.assertTrue(self.moteur._dans_tuliprox("essai_nova"))
+        self.assertFalse(self.moteur._dans_tuliprox("essai_libre"))
+        mb = {l["cle"]: l for l in self.moteur.flux_fournisseur("mb")}
+        self.assertEqual(mb["tf1"]["rang_global"], 2)
+        # un essai hors Tuliprox : ses flux retrouvés, sans place
+        libre = {l["cle"]: l for l in self.moteur.flux_fournisseur("essai_libre")}
+        self.assertEqual(libre["c8"]["sources"][0]["stream_id"], "c8")
+        self.assertIsNone(libre["c8"]["rang_global"])
+
+    def test_selecteurs_pour_tuliprox(self):
+        # Nova est dans Tuliprox : son BFM retrouvé rejoint le groupe ; l'essai décoché (libre) n'y va pas
+        g = {"cle": "bfm", "membres": GROUPES[1]["membres"]}
+        self.assertEqual(self.moteur._flux_essais_a_ajouter(g), [{"input": "essai_nova", "name": "FR: BFMTV FHD"}])
+        self.assertEqual(self.moteur._flux_essais_a_ajouter(self.moteur.groupes[0]), [])   # déjà membre
+        self.assertEqual(self.moteur._flux_essais_a_ajouter({"cle": "c8", "membres": []}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

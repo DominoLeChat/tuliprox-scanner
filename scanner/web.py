@@ -97,6 +97,8 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                            essais_nuit=reglages.essais_nuit, essais_fin=reglages.essais_fin,
                            iptvorg_france=essais_mod.IPTVORG_FRANCE)
                 self._json(res)
+            elif url.path == "/api/fournisseur/flux":
+                self._json(moteur.flux_fournisseur(parse_qs(url.query).get("entree", [""])[0]))
             elif url.path == "/api/journal":
                 self._json(list(journal.lignes))
             elif url.path == "/api/historique":
