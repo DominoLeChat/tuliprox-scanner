@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 
+from .hls import ErreurHLS, LecteurHLS, est_hls
+
 _OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 METHODE = 2               # à augmenter quand la façon de mesurer change : une analyse interrompue repart alors de zéro
@@ -225,11 +227,28 @@ def mesurer(url, *, observation_s=40, rafale_max_s=30, demarrage_max_s=12, sans_
         return m
     m.http, m.url_ok = rep.status, True
 
-    fd, echantillon = tempfile.mkstemp(suffix=".ts")
+    format_entree, fenetre_s = "mpegts", FENETRE_VITESSE_S
+    if est_hls(rep.geturl(), rep.headers.get("Content-Type", "")):
+        # source HLS (listes M3U publiques) : les segments sont enchaînés comme un flux continu
+        try:
+            texte = rep.read(2_000_000).decode("utf-8", "replace")
+            rep.close()
+            rep = LecteurHLS(rep.geturl(), texte, _OUVREUR, req.headers, delai_s=sans_donnees_s)
+        except urllib.error.HTTPError as e:
+            m.http, m.url_ok, m.erreur = e.code, False, f"playlist HLS refusée (HTTP {e.code})"
+        except (ErreurHLS, urllib.error.URLError, OSError, ValueError) as e:
+            m.erreur = f"HLS : {getattr(e, 'reason', e)}"
+        if m.erreur:
+            m.duree_s = round(time.monotonic() - t0, 1)
+            return m
+        sans_donnees_s = rep.delai_s
+        format_entree, fenetre_s = rep.format, max(FENETRE_VITESSE_S, 3 * rep.cible_s)
+
+    fd, echantillon = tempfile.mkstemp(suffix=".ts" if format_entree == "mpegts" else ".mp4")
     os.close(fd)
     ff = subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-stats_period", "0.5",
-         "-f", "mpegts", "-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "null", "-"],
+         "-f", format_entree, "-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "null", "-"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     verrou = threading.Lock()
@@ -337,7 +356,7 @@ def mesurer(url, *, observation_s=40, rafale_max_s=30, demarrage_max_s=12, sans_
                 if maintenant - premiere_image >= rafale_max_s:
                     fin_rafale = maintenant
                 elif maintenant - premiere_image >= 3:
-                    r = analyser(pts, maintenant, rafale_max_s)
+                    r = analyser(pts, maintenant, rafale_max_s, fenetre_s=fenetre_s)
                     if r["fin_rafale_s"] is not None and r["fin_rafale_s"] < maintenant - 2.5:
                         fin_rafale = r["fin_rafale_s"]
             if fin_rafale is not None and maintenant - fin_rafale >= observation_s:
@@ -366,7 +385,7 @@ def mesurer(url, *, observation_s=40, rafale_max_s=30, demarrage_max_s=12, sans_
         if m.coupure == "plus de données":
             # le lecteur ne s'en aperçoit qu'à la fin de son avance : on compte le gel jusqu'au délai de coupure
             fin_s = max(fin_s, etat["derniere_donnee"] - t0 + sans_donnees_s)
-        m.__dict__.update(analyser(pts, fin_s, rafale_max_s))
+        m.__dict__.update(analyser(pts, fin_s, rafale_max_s, fenetre_s=fenetre_s))
     elif not m.erreur and not m.interrompue:
         m.erreur = "aucune image reçue" + (f" ({m.coupure})" if m.coupure else "")
     if sonder and not m.interrompue and os.path.getsize(echantillon) > 100_000:

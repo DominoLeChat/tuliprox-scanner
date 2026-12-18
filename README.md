@@ -95,6 +95,18 @@ Le redémarrage passe par le socket Docker : quiconque y accède contrôle tout 
 l'interface sur le réseau local ou protégez-la avec `MOT_DE_PASSE_UI`. Sans socket, le fichier est modifié et le
 scanner demande de redémarrer Tuliprox à la main.
 
+### Sources gratuites (entrées M3U, iptv-org)
+
+Un groupe de secours peut aussi contenir des chaînes d'une entrée M3U de Tuliprox, par exemple la liste iptv-org
+filtrée que sert [xmltvfr-tuliprox](https://github.com/DominoLeChat/xmltvfr-tuliprox) (`/iptvorg.m3u`). Le scanner
+lit l'adresse de la liste dans `source.yml` (entrée `type: m3u`), y retrouve chaque source par son titre et la teste
+à sa propre adresse, comme les autres : délai, vitesse, coupures, codec, résolution. Elle est donc classée face aux
+sources du fournisseur et ne passe devant que si elle est meilleure ou si celles du fournisseur tombent.
+
+Les sources HLS (`.m3u8`) sont lues comme par un lecteur : meilleure qualité de la playlist, départ 3 segments avant
+le direct, puis chaque nouveau segment. Ces sources ne passent ni par le limiteur ni par les pauses de sécurité du
+fournisseur (chacune est sur son propre serveur) et ne sont pas concernées par la comparaison des serveurs.
+
 ### Sécurité (anti-bannissement)
 
 Toutes les connexions du scanner au fournisseur (flux et appels d'API, tous comptes confondus) passent par un

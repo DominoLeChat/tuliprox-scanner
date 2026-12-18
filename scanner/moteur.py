@@ -13,7 +13,7 @@ import time
 from . import classement, masquage, serveurs
 from .garde import Garde
 from .notifications import Notifications, esc
-from .fournisseur import Compte, lire_comptes
+from .fournisseur import Compte, lire_comptes, lire_listes
 from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
 from .tuliprox import ErreurTuliprox
@@ -127,8 +127,9 @@ class _Coupure:
 
 
 class Moteur:
-    def __init__(self, connexion, reglages, base, tuliprox, comptes):
+    def __init__(self, connexion, reglages, base, tuliprox, comptes, listes=None):
         self.cx, self.reglages, self.base, self.tp, self.comptes = connexion, reglages, base, tuliprox, comptes
+        self.listes = listes or {}         # entrées M3U (iptv-org…) : chaque source est testée à sa propre adresse
         self.groupes = []
         self.groupes_ts = 0
         self.groupes_erreur = None
@@ -221,7 +222,8 @@ class Moteur:
             for m in g.get("members", []):
                 ref = m.get("member_ref") or {}
                 membres.append({"entree": ref.get("input") or m.get("input_name"), "stream_id": str(ref.get("stream_id")),
-                                "provider_id": m.get("provider_id") or ref.get("stream_id"), "titre": m.get("title", "")})
+                                "provider_id": m.get("provider_id") or ref.get("stream_id"), "titre": m.get("title", ""),
+                                "nom": m.get("name", "")})
             if membres:
                 groupes.append({"cle": g["key"], "origine": g.get("origin"), "vid": g.get("group_vid"),
                                 "nom": g.get("name") or g["key"], "theme": g.get("playlist_group") or "",
@@ -259,24 +261,28 @@ class Moteur:
     def _tester(self, travail, compte, membre, genre):
         r = self.reglages
         controle = genre == "controle"
-        url = compte.url_flux(membre["provider_id"])
+        url = compte.url_membre(membre)
         coupure = _Coupure(self, travail)
+        # une source de liste M3U est sur son propre serveur : ni limiteur ni pause du fournisseur
+        garde = None if compte.m3u else self.garde
 
         def mesure():
-            if not self.garde.attendre(compte.utilisateur, travail):
+            if url is None:
+                return Mesure(erreur="absente de la liste M3U de l'entrée")
+            if garde and not garde.attendre(compte.utilisateur, travail):
                 return Mesure(interrompue=True)
             m = mesurer(url, observation_s=r.controle_s if controle else r.observation_s,
                         rafale_max_s=3 if controle else 30, demarrage_max_s=r.demarrage_max_s,
                         sans_donnees_s=r.sans_donnees_s, arreter=coupure)
-            if not m.interrompue:
-                self.garde.signaler(compte.utilisateur, m.http, m.erreur)
+            if garde and not m.interrompue:
+                garde.signaler(compte.utilisateur, m.http, m.erreur)
             return m
 
         m = mesure()
         note, verdict = noter(m, r.vitesse_min)
         if note is None:
             return None
-        if m.erreur:
+        if m.erreur and url is not None:
             # comme Tuliprox (same_source_retries) : un 2e essai avant de déclarer la source en panne
             premiere_erreur = m.erreur
             time.sleep(3)
@@ -332,6 +338,8 @@ class Moteur:
                 travail.attente_fin()
 
     def _comptes_pour(self, entree, genre):
+        if entree in self.listes and not self.comptes.get(entree):
+            return [self.listes[entree]]
         comptes = self.comptes.get(entree) or []
         if genre == "controle" and len(comptes) > 1:
             return comptes[-1:]          # le compte de secours : Tuliprox utilise le principal en premier
@@ -367,6 +375,7 @@ class Moteur:
         """Ce qui, s'il change, rend les tests d'une analyse interrompue inutilisables : la façon de mesurer, la cible,
         les comptes et leurs serveurs."""
         comptes = sorted((c.entree, c.utilisateur, serveurs.normaliser(c.url)) for l in self.comptes.values() for c in l)
+        comptes += sorted((l.entree, "m3u", l.url) for l in self.listes.values())
         return hashlib.sha1(json.dumps([METHODE, self.cx.cible, comptes]).encode()).hexdigest()[:12]
 
     def analyse_interrompue(self):
@@ -416,9 +425,9 @@ class Moteur:
         par_entree = collections.defaultdict(collections.deque)
         for mb in membres:
             par_entree[mb["entree"]].append(mb)
-        sans_compte = [e for e in par_entree if not self.comptes.get(e)]
+        sans_compte = [e for e in par_entree if not self._comptes_pour(e, genre_travail)]
         for e in sans_compte:
-            log.warning("Aucun compte fournisseur pour l'entrée %s (source.yml) : %d sources ignorées", e,
+            log.warning("Aucun compte fournisseur ni liste M3U pour l'entrée %s (source.yml) : %d sources ignorées", e,
                         len(par_entree.pop(e)))
         with self._verrou:
             self.travail = travail
@@ -794,6 +803,7 @@ class Moteur:
     def _recharger_comptes(self):
         try:
             self.comptes = lire_comptes(self.cx.source_yml, self.cx.comptes_json)
+            self.listes = lire_listes(self.cx.source_yml)
         except (OSError, ValueError, KeyError) as e:
             log.error("Relecture des comptes impossible : %s", e)
 
