@@ -109,5 +109,28 @@ class TestClassement(unittest.TestCase):
         self.assertLess(classement.fiabilite([(t, 0.0, 1.0)], 3)[0], 0.1)
 
 
+class TestSegmentsEnRetard(unittest.TestCase):
+    """Direct livré par segments de 2 s, dont certains arrivent 1,2 s en retard : la source n'est pas lente."""
+
+    def points(self, media_par_segment, retard=1.2, n=40, coupure_apres=None):
+        pts, m = [], 0.0
+        for k in range(n if coupure_apres is None else coupure_apres):
+            m += media_par_segment
+            pts.append((k * 2 + (retard if k % 7 == 3 else 0) + (k % 3) * 0.1, m))
+        return pts
+
+    def test_retard_tolere(self):
+        r = analyser(self.points(2.0), 80, rafale_max_s=3)
+        self.assertGreater(r["vitesse_min"], 0.95)
+
+    def test_vraiment_lente(self):
+        r = analyser(self.points(1.6, retard=0), 80, rafale_max_s=3)
+        self.assertLess(r["vitesse_min"], 0.85)
+
+    def test_plus_rien_a_la_fin(self):
+        r = analyser(self.points(2.0, coupure_apres=25), 80, rafale_max_s=3)
+        self.assertLess(r["vitesse_min"], 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

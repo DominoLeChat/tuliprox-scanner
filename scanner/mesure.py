@@ -29,6 +29,7 @@ METHODE = 2               # à augmenter quand la façon de mesurer change : une
 AVANCE_LECTEUR_S = 3.0     # avance avec laquelle Tuliprox lance le lecteur (shared_burst_secs)
 RELANCE_LECTEUR_S = 2.0    # un lecteur qui a gelé repart quand il a de nouveau 2 s d'avance
 FENETRE_VITESSE_S = 15.0   # comme slow_source_secs de Tuliprox
+TOLERANCE_FENETRE_S = 3.0  # retard toléré sur l'arrivée qui ferme une fenêtre de vitesse
 
 
 @dataclass
@@ -103,6 +104,9 @@ def analyser(points, fin_s, rafale_max_s=30.0, avance_s=AVANCE_LECTEUR_S, relanc
                 arrivees.append((t, m))
             m_prec = m
         arrivees = [a for a in arrivees if a[0] >= fin_rafale]
+        # Un segment livré un peu en retard (rechargement de playlist, réseau) ferait croire à une source lente : la
+        # fenêtre peut se finir sur l'arrivée suivante ou l'une des ~3 s suivantes, la plus favorable. Une source
+        # vraiment lente l'est sur toutes. La fin de la mesure ne compte que si plus rien n'arrive depuis ~3 s.
         fenetre = min(fenetre_s, duree)
         pire, j = None, 0
         for i, (ti, mi) in enumerate(arrivees):
@@ -110,9 +114,9 @@ def analyser(points, fin_s, rafale_max_s=30.0, avance_s=AVANCE_LECTEUR_S, relanc
             while j < len(arrivees) and arrivees[j][0] - ti < fenetre:
                 j += 1
             if j < len(arrivees):
-                tj, mj = arrivees[j]
-                v = (mj - mi) / (tj - ti)
-            elif fin_s - ti >= fenetre:
+                v = max((mk - mi) / (tk - ti) for k, (tk, mk) in enumerate(arrivees[j:])
+                        if k <= 1 or tk - ti < fenetre + TOLERANCE_FENETRE_S)
+            elif fin_s - ti >= fenetre and fin_s - arrivees[-1][0] > TOLERANCE_FENETRE_S:
                 v = (_media_a(points, fin_s) - mi) / (fin_s - ti)     # plus rien n'arrive jusqu'à la fin
             else:
                 break
