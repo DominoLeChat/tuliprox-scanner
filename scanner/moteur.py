@@ -7,10 +7,12 @@ import json
 import logging
 import os
 import random
+import re
 import threading
 import time
+from types import SimpleNamespace
 
-from . import classement, comparaison, masquage, serveurs
+from . import classement, comparaison, essais, masquage, serveurs
 from .garde import Garde
 from .notifications import Notifications, esc
 from . import sources_gratuites
@@ -156,6 +158,8 @@ class Moteur:
         self.urgences = collections.OrderedDict()     # chaînes à réparer : clé -> {ts, detail, titre}
         self.tests_immediats = collections.OrderedDict()  # « Tester » cliqué : clé -> forcer même si on regarde
         self._reparees = {}
+        self.essais_comptes = {}           # entrée « essai:… » -> comptes avec lesquels tester ses flux
+        self._essais_verrou = threading.Lock()
         self.version = None
         self._tuliprox_ko_depuis = None
         self._tuliprox_ko_notifie = False
@@ -340,6 +344,8 @@ class Moteur:
                 travail.attente_fin()
 
     def _comptes_pour(self, entree, genre):
+        if essais.est_essai(entree):
+            return self.essais_comptes.get(entree) or []
         if entree in self.listes and not self.comptes.get(entree):
             return [self.listes[entree]]
         comptes = self.comptes.get(entree) or []
@@ -348,7 +354,7 @@ class Moteur:
         return comptes
 
     # == travaux =================================================================================================
-    def _membres_ordonnes(self, groupes, nuit):
+    def _membres_ordonnes(self, groupes, nuit, plus_anciens_d_abord=False):
         """Chaînes prioritaires d'abord, puis dans l'ordre de la liste (001, 002…), sources dans l'ordre actuel."""
         prio = self.reglages.chaines_prioritaires_liste()
         maintenant = time.time()
@@ -364,7 +370,10 @@ class Moteur:
                 if nuit and dernier_complet and maintenant - dernier_complet < DELAI_MIN_ENTRE_NUITS_H * 3600:
                     continue
                 taches.append((0 if favori else 1, i, j, mb))
-        taches.sort(key=lambda t: t[:3])
+        if plus_anciens_d_abord:       # une comparaison pas finie reprend la nuit suivante par ce qui attend le plus
+            taches.sort(key=lambda t: (self._dernier_test_complet((t[3]["entree"], t[3]["stream_id"])) or 0,) + t[:3])
+        else:
+            taches.sort(key=lambda t: t[:3])
         return [t[3] for t in taches]
 
     def _dernier_test_complet(self, cle):
@@ -393,8 +402,9 @@ class Moteur:
 
     def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False, libelle=None,
                           reprise_min=None, force=False):
-        membres = self._membres_ordonnes(groupes, nuit)
+        membres = self._membres_ordonnes(groupes, nuit, plus_anciens_d_abord=genre_travail == "essais")
         libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète",
+                              "essais": "Comparaison des fournisseurs à l'essai",
                               "chaine": f"Analyse de {groupes[0]['nom']}" if groupes else "Analyse"}[genre_travail]
         total, deja = len(membres), 0
         if genre_travail == "complet":
@@ -437,7 +447,7 @@ class Moteur:
         verrou = threading.Lock()
         un_a_la_fois = threading.Lock() if not self.reglages.comptes_en_parallele else None
 
-        preemptible = genre_travail in ("complet", "nuit")
+        preemptible = genre_travail in ("complet", "nuit", "essais")
         travail.preemptible = preemptible
 
         def ouvrier(compte):
@@ -497,8 +507,8 @@ class Moteur:
         if not termine and preemptible and self._priorite_en_attente() and not travail.stop.is_set():
             noms = [u["nom"] for u in self.urgences.values()] + [self._nom(c) for c in self.tests_immediats]
             log.info("%s mise de côté pour %s ; elle reprendra ensuite", libelle, ", ".join(noms))
-            if genre_travail == "complet":
-                self.demandes.appendleft(("complet", None))
+            if genre_travail in ("complet", "essais"):
+                self.demandes.appendleft((genre_travail, None))
             return False
         if genre_travail == "complet":
             en_cours = self.base.lire("analyse_en_cours")
@@ -1068,20 +1078,13 @@ class Moteur:
         """{entrée: {nom, prix, debut, fin, note}} saisies dans l'onglet Comparer."""
         return self.base.lire("fournisseurs", {}) or {}
 
-    def modifier_fiche(self, entree, valeurs):
-        """Nom affiché, prix par mois, dates d'essai et note libre d'un fournisseur. Renvoie les erreurs."""
-        connues = set(self.comptes) | set(self.listes) | {mb["entree"] for g in self.groupes for mb in g["membres"]}
-        if entree not in connues:
-            return ["fournisseur inconnu"]
-        fiche, erreurs = {}, []
-        nom = str(valeurs.get("nom") or "").strip()[:60]
-        if nom:
-            fiche["nom"] = nom
+    @staticmethod
+    def _valider_fiche(valeurs):
+        erreurs = []
         prix = str(valeurs.get("prix") if valeurs.get("prix") is not None else "").strip().replace(",", ".")
         if prix:
             try:
-                fiche["prix"] = round(float(prix), 2)
-                if not 0 <= fiche["prix"] <= 1000:
+                if not 0 <= float(prix) <= 1000:
                     raise ValueError
             except ValueError:
                 erreurs.append("prix : un nombre entre 0 et 1000")
@@ -1090,16 +1093,45 @@ class Moteur:
             if v:
                 try:
                     dt.date.fromisoformat(v)
-                    fiche[cle] = v
                 except ValueError:
                     erreurs.append(f"{cle} : date AAAA-MM-JJ")
+        return erreurs
+
+    @staticmethod
+    def _fiche_propre(valeurs):
+        fiche = {}
+        nom = str(valeurs.get("nom") or "").strip()[:60]
+        if nom:
+            fiche["nom"] = nom
+        prix = str(valeurs.get("prix") if valeurs.get("prix") is not None else "").strip().replace(",", ".")
+        if prix:
+            fiche["prix"] = round(float(prix), 2)
+        for cle in ("debut", "fin"):
+            v = str(valeurs.get(cle) or "").strip()
+            if v:
+                fiche[cle] = v
         note = str(valeurs.get("note") or "").strip()[:300]
         if note:
             fiche["note"] = note
+        return fiche
+
+    def modifier_fiche(self, entree, valeurs):
+        """Nom affiché, prix par mois, dates d'essai et note libre d'un fournisseur de Tuliprox. Renvoie les erreurs."""
+        if essais.est_essai(entree):
+            id_ = entree[len(essais.PREFIXE):]
+            e = self.essais().get(id_)
+            if not e:
+                return ["fournisseur inconnu"]
+            return self.enregistrer_essai(dict(e, **{k: v for k, v in valeurs.items() if k != "id"}, id=id_,
+                                               serveurs="\n".join(e.get("serveurs") or []), mot_de_passe=""))[1]
+        connues = set(self.comptes) | set(self.listes) | {mb["entree"] for g in self.groupes for mb in g["membres"]}
+        if entree not in connues:
+            return ["fournisseur inconnu"]
+        erreurs = self._valider_fiche(valeurs)
         if erreurs:
             return erreurs
         fiches = self.fiches_fournisseurs()
-        fiches[entree] = fiche
+        fiches[entree] = self._fiche_propre(valeurs)
         self.base.ecrire("fournisseurs", fiches)
         self._cache_comparaison = {}
         return []
@@ -1108,7 +1140,8 @@ class Moteur:
         """Début de la période de comparaison : « 7 », « 30 » (jours), « essai » (1er début d'essai saisi), « tout »."""
         maintenant = maintenant or time.time()
         if periode == "essai":
-            debuts = [f["debut"] for f in self.fiches_fournisseurs().values() if f.get("debut")]
+            debuts = [f["debut"] for f in list(self.fiches_fournisseurs().values()) + list(self.essais().values())
+                      if f.get("debut")]
             if debuts:
                 return dt.datetime.fromisoformat(min(debuts)).timestamp()
             periode = "30"
@@ -1129,10 +1162,28 @@ class Moteur:
         depuis = self.debut_periode(periode, maintenant)
         with self._verrou:
             groupes = list(self.groupes)
+        # les fournisseurs à l'essai rejoignent la comparaison avec les flux retrouvés chez eux
+        tous_essais, corr = self.essais(), self.correspondances_essais()
+        if tous_essais:
+            groupes = [dict(g, membres=g["membres"] + [m for i, c in corr.items() if i in tous_essais
+                                                       for m in (c.get("membres") or {}).get(g["cle"], [])])
+                       for g in groupes]
+        comptes = dict(self.comptes)
+        fiches = dict(self.fiches_fournisseurs())
+        listes = set(self.listes)
+        for i, e in tous_essais.items():
+            entree = essais.entree_de(i)
+            comptes[entree] = [SimpleNamespace(nom=e.get("nom") or i)]
+            fiches[entree] = {k: e[k] for k in ("nom", "prix", "debut", "fin", "note") if e.get(k) is not None}
+            if e.get("type") == "m3u":
+                listes.add(entree)
         res = comparaison.comparer(groupes, self.base.tests_depuis(depuis), self.base.incidents_depuis(depuis),
-                                   self.classement() if groupes else {}, self.comptes, set(self.listes),
-                                   self.base.lire("comptes_info", {}) or {}, self.fiches_fournisseurs(), depuis,
+                                   self.classement() if groupes else {}, comptes, listes,
+                                   self.base.lire("comptes_info", {}) or {}, fiches, depuis,
                                    maintenant, communes=communes, avec_listes=avec_listes)
+        for f in res["fournisseurs"]:
+            f["essai"] = essais.est_essai(f["entree"])
+        res["meilleurs"] = comparaison.meilleurs(res["fournisseurs"])
         res["periode"] = periode
         cache = {k: v for k, v in cache.items() if time.time() - v[0] < 60}
         cache[cle] = (time.time(), res)
@@ -1148,6 +1199,139 @@ class Moteur:
                 self.notif.envoyer("expiration", f"🧪 <b>Essai {esc(f.get('nom') or entree)}</b> : se termine {quand} "
                                                  f"({f['fin']}). Le comparatif est dans l'onglet Comparer.",
                                    cle=f"essai:{entree}:{f['fin']}")
+
+    # == fournisseurs à l'essai ================================================================================
+    def essais(self):
+        """{id: essai} tels qu'enregistrés (mots de passe compris : ne jamais les renvoyer à l'interface)."""
+        return self.base.lire("essais", {}) or {}
+
+    def correspondances_essais(self):
+        return self.base.lire("essais_correspondances", {}) or {}
+
+    def essais_publics(self):
+        corr = self.correspondances_essais()
+        return [essais.public(e, corr.get(i)) for i, e in sorted(self.essais().items(), key=lambda x: x[1].get("cree", 0))]
+
+    def enregistrer_essai(self, valeurs):
+        """Crée ou modifie un fournisseur à l'essai. Renvoie (id, erreurs)."""
+        tous = self.essais()
+        id_ = str(valeurs.get("id") or "")
+        ancien = tous.get(id_) or {}
+        type_ = "m3u" if valeurs.get("type") == "m3u" else "xtream"
+        nom = str(valeurs.get("nom") or "").strip()[:60]
+        erreurs = []
+        if not nom:
+            erreurs.append("nom : obligatoire")
+        e = dict(ancien, nom=nom, type=type_)
+        if type_ == "m3u":
+            url = str(valeurs.get("url_m3u") or "").strip()
+            if not re.match(r"^https?://\S+$", url):
+                erreurs.append("adresse de la liste : une URL http(s)")
+            e.update(url_m3u=url, serveurs=[], utilisateur="", mot_de_passe="")
+        else:
+            urls, util, mdp = essais.lire_identifiants(valeurs.get("serveurs") or "")
+            util = str(valeurs.get("utilisateur") or "").strip() or util or ancien.get("utilisateur", "")
+            mdp = str(valeurs.get("mot_de_passe") or "") or mdp or ancien.get("mot_de_passe", "")
+            if not urls:
+                erreurs.append("serveurs : au moins une URL")
+            if not util or not mdp:
+                erreurs.append("identifiant et mot de passe : obligatoires (ou collez le lien get.php du revendeur)")
+            e.update(serveurs=urls, utilisateur=util, mot_de_passe=mdp, url_m3u="")
+        fiche = {"prix": valeurs.get("prix"), "debut": valeurs.get("debut"), "fin": valeurs.get("fin"),
+                 "note": valeurs.get("note")}
+        if not id_:
+            id_ = essais.nouvel_id(nom, set(tous))
+            e.update(id=id_, cree=time.time())
+            if not fiche["debut"]:
+                fiche["debut"] = dt.date.today().isoformat()
+        erreurs += self._valider_fiche(fiche)
+        if erreurs:
+            return None, erreurs
+        e.update(self._fiche_propre(fiche))
+        for cle in ("prix", "debut", "fin", "note"):
+            if cle not in self._fiche_propre(fiche):
+                e.pop(cle, None)
+        tous[id_] = e
+        self.base.ecrire("essais", tous)
+        self._cache_comparaison = {}
+        log.info("Fournisseur à l'essai « %s » enregistré", nom)
+        threading.Thread(target=self.preparer_essai, args=(id_,), name="essai", daemon=True).start()
+        return id_, []
+
+    def supprimer_essai(self, id_):
+        tous = self.essais()
+        if id_ not in tous:
+            return False
+        nom = tous.pop(id_).get("nom")
+        self.base.ecrire("essais", tous)
+        corr = self.correspondances_essais()
+        corr.pop(id_, None)
+        self.base.ecrire("essais_correspondances", corr)
+        self.essais_comptes.pop(essais.entree_de(id_), None)
+        self._cache_comparaison = {}
+        log.info("Fournisseur à l'essai « %s » supprimé (ses tests restent dans l'historique 60 jours)", nom)
+        return True
+
+    def preparer_essai(self, id_):
+        """Connexion, catalogue et chaînes retrouvées d'un essai."""
+        e = self.essais().get(id_)
+        if not e or not self.groupes:
+            return None
+        with self._essais_verrou:
+            entree = essais.entree_de(id_)
+            res = essais.preparer(e, self.groupes, self.reglages.essais_sources_par_chaine,
+                                  avant=lambda: self.garde.attendre(e.get("utilisateur") or entree, fournisseur=entree))
+            corr = self.correspondances_essais()
+            corr[id_] = res
+            self.base.ecrire("essais_correspondances", corr)
+            self.essais_comptes[entree] = essais.comptes(e, res.get("serveur"))
+            if res.get("connexion"):
+                infos = self.base.lire("comptes_info", {}) or {}
+                infos[e.get("nom") or id_] = dict(res["connexion"], ts=time.time(), serveur=res.get("serveur"))
+                self.base.ecrire("comptes_info", infos)
+            self._cache_comparaison = {}
+        return res
+
+    def _groupes_essais(self):
+        """Les chaînes de la cible avec, pour membres, les flux retrouvés chez les fournisseurs à l'essai."""
+        corr = self.correspondances_essais()
+        ids = set(self.essais())
+        res = []
+        for g in self.groupes:
+            membres = [m for i, c in corr.items() if i in ids for m in (c.get("membres") or {}).get(g["cle"], [])]
+            if membres:
+                res.append({"cle": g["cle"], "nom": g["nom"], "membres": membres})
+        return res
+
+    def _comparer_essais(self, automatique=False, echeance=None):
+        """Prépare chaque essai (serveur, catalogue), teste ses flux, puis fait le bilan."""
+        if not self.essais():
+            return None
+        for id_ in self.essais():
+            self.preparer_essai(id_)
+        groupes = self._groupes_essais()
+        if not groupes:
+            log.warning("Comparaison des fournisseurs à l'essai : aucune chaîne retrouvée chez eux")
+            return None
+        debut = time.time()
+        termine = self._analyse_complete("essais", groupes, nuit=automatique, echeance=echeance)
+        if not termine and not automatique and self.travail is None and self.demandes and \
+                self.demandes[0][0] == "essais":
+            return None                                   # mise de côté pour une réparation : bilan plus tard
+        return self.faire_topo(automatique, debut, termine)
+
+    def faire_topo(self, automatique=False, debut=None, termine=True):
+        res = self.comparaison("essai")
+        t = essais.topo(res, set(self.essais()))
+        t.update(ts=time.time(), automatique=automatique, termine=termine,
+                 duree_min=round((time.time() - debut) / 60) if debut else None)
+        self.base.ecrire("dernier_topo", t)
+        log.info("Bilan des fournisseurs : %s", t["titre"])
+        texte = f"📊 <b>Comparaison des fournisseurs</b>{' (nuit)' if automatique else ''}" + \
+            ("" if termine else " — pas finie, la suite la nuit prochaine") + "\n" + \
+            "\n".join(esc(l) for l in t["lignes"])
+        self.notif.envoyer("comparaison", texte)
+        return t
 
     # == envoi de l'ordre à Tuliprox =============================================================================
     def appliquer_si_besoin(self, force=False):
@@ -1325,6 +1509,12 @@ class Moteur:
         dedans = debut <= maintenant < fin
         return dedans, debut.date().isoformat(), fin.timestamp()
 
+    def _fin_essais(self, fin_nuit):
+        """Heure limite de la comparaison des essais (réglage), jamais avant la fin de la nuit."""
+        h, m = map(int, self.reglages.essais_fin.split(":"))
+        fin = dt.datetime.fromtimestamp(fin_nuit).replace(hour=h, minute=m, second=0, microsecond=0)
+        return max(fin.timestamp(), fin_nuit)
+
     def prochaines_echeances(self):
         maintenant = dt.datetime.now()
         dedans, _id, _fin = self._nuit(maintenant)
@@ -1368,6 +1558,8 @@ class Moteur:
             return "liste rechargée" if self.charger_groupes() else self.groupes_erreur
         if genre == "serveurs" and not serveurs.lire_urls(self.reglages.serveurs):
             return "ajoutez d'abord les URL du fournisseur dans Réglages › Serveurs"
+        if genre == "essais" and not self.essais():
+            return "ajoutez d'abord un fournisseur à l'essai (onglet Fournisseurs)"
         if genre == "chaine":
             if not any(g["cle"] == cle for g in self.groupes):
                 return "chaîne inconnue"
@@ -1438,6 +1630,8 @@ class Moteur:
                     self.demandes.append(("complet", None))    # puis analyse complète avec les meilleures URL
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
+            elif genre == "essais":
+                self._comparer_essais()
             self.appliquer_si_besoin()
             return
 
@@ -1456,6 +1650,13 @@ class Moteur:
                 self.base.ecrire("nuit_faite", id_nuit)
             self.appliquer_si_besoin()
             return
+        nuit_finie = self.base.lire("nuit_faite") == id_nuit or (not r.analyse_nuit and dedans)
+        if r.essais_nuit and self.essais() and nuit_finie and self.base.lire("essais_faits") != id_nuit:
+            fin_essais = self._fin_essais(fin_nuit)
+            if time.time() < fin_essais:
+                self.base.ecrire("essais_faits", id_nuit)
+                self._comparer_essais(automatique=True, echeance=fin_essais)
+                return
         if not getattr(self, "_demarrage_fait", False):
             self._demarrage_fait = True
             interrompue = self.analyse_interrompue()

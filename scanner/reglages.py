@@ -96,6 +96,15 @@ DEFINITIONS = [
     ("sources_gratuites_groupes", True, None, None, "Ajouter chaque flux au groupe de secours de sa chaîne",
      "Reconnu par l'identifiant du guide ou par le nom. Le flux est ensuite testé et classé comme les autres sources : "
      "il ne passe devant que s'il est meilleur ou si celles du fournisseur tombent."),
+    ("Essais", None, None, None, None, None),
+    ("essais_nuit", True, None, None, "Comparer les fournisseurs à l'essai chaque nuit",
+     "Juste après l'analyse de nuit, les chaînes retrouvées chez chaque fournisseur à l'essai (onglet Fournisseurs) sont "
+     "testées comme celles de Tuliprox, puis un bilan est envoyé. Ce qui n'est pas fini reprend la nuit suivante."),
+    ("essais_fin", "09:00", None, None, "Fin de la comparaison de nuit",
+     "Heure limite : les tests des essais s'arrêtent là et reprennent la nuit suivante, par ce qui attend le plus."),
+    ("essais_sources_par_chaine", 2, 1, 5, "Flux testés par chaîne chez un fournisseur à l'essai",
+     "Les meilleurs annoncés (catégorie française, 4K/FHD/HD). Plus = comparaison plus juste mais plus longue : "
+     "environ 50 s par flux."),
     ("Notifications", None, None, None, None, None),
     ("telegram_token", "", None, None, "Jeton du bot Telegram",
      "Celui de Tuliprox convient (config.yml › messaging › telegram › bot_token)."),
@@ -113,6 +122,8 @@ DEFINITIONS = [
     ("notif_expiration", True, None, None, "Abonnement qui expire",
      "Moins de 24 h avant la date de fin donnée par le fournisseur, ou si le compte est refusé."),
     ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée."),
+    ("notif_comparaison", True, None, None, "Bilan de la comparaison des fournisseurs",
+     "À la fin de chaque comparaison des fournisseurs à l'essai (à la main ou de nuit) : classement et écarts."),
     ("notif_maj", False, None, None, "Mise à jour du scanner disponible", None),
     ("Sécurité", None, None, None, None, None),
     ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers chaque fournisseur",
@@ -166,7 +177,7 @@ class Reglages:
                     valeur = float(valeur)
                 else:
                     valeur = str(valeur).strip()
-                    if nom in ("nuit_debut", "nuit_fin"):
+                    if nom in ("nuit_debut", "nuit_fin", "essais_fin"):
                         h, m = valeur.split(":")
                         if not (0 <= int(h) < 24 and 0 <= int(m) < 60):
                             raise ValueError
@@ -200,7 +211,7 @@ def definitions_pour_ui():
             section = nom
             continue
         type_ = "bool" if isinstance(defaut, bool) else "int" if isinstance(defaut, int) else \
-            "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin") else \
+            "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin", "essais_fin") else \
             "lignes" if nom == "serveurs" else "secret" if nom == "telegram_token" else "texte"
         sortie.append({"nom": nom, "section": section, "type": type_, "defaut": defaut, "min": mini, "max": maxi,
                        "libelle": libelle, "aide": aide})
