@@ -3,7 +3,8 @@
 Les panneaux Xtream bloquent surtout deux choses : trop de connexions simultanées (le scanner n'en ouvre jamais plus
 que Tuliprox n'en laisse libres) et le « flood », c'est-à-dire trop de requêtes en peu de temps depuis la même
 adresse IP. Ici :
-- toutes les connexions (flux et appels d'API, tous comptes confondus) passent par un même limiteur ;
+- toutes les connexions à un même fournisseur (flux et appels d'API, tous ses comptes confondus) passent par un même
+  limiteur ; chaque fournisseur a le sien (on peut en tester plusieurs à la fois) ;
 - après plusieurs refus de suite pour un compte (HTTP 401/403/429/5xx, connexion impossible), ce compte est mis en
   pause, et la pause double à chaque récidive ;
 - HTTP 429 (« trop de requêtes ») met le compte en pause tout de suite.
@@ -29,15 +30,16 @@ class Garde:
     def __init__(self, reglages):
         self.reglages = reglages
         self._verrou = threading.Lock()
-        self._ouvertures = collections.deque()        # horodatage des dernières connexions, tous comptes
+        self._ouvertures = {}                         # fournisseur -> horodatage des dernières connexions
         self._comptes = {}                            # utilisateur -> {erreurs, pauses, jusqua, raison}
         self.sur_pause = None                         # rappel (compte, minutes, raison) pour les notifications
 
     def _etat(self, cle):
         return self._comptes.setdefault(cle, {"erreurs": 0, "pauses": 0, "jusqua": 0.0, "raison": ""})
 
-    def attendre(self, cle, travail=None):
-        """Bloque jusqu'à ce qu'une connexion pour le compte `cle` soit permise. False si le travail s'arrête."""
+    def attendre(self, cle, travail=None, fournisseur=""):
+        """Bloque jusqu'à ce qu'une connexion pour le compte `cle` (du `fournisseur`, une entrée de Tuliprox) soit
+        permise. False si le travail s'arrête."""
         while True:
             if travail is not None and travail.stop.is_set():
                 return False
@@ -45,19 +47,20 @@ class Garde:
             par_minute = max(1, self.reglages.garde_par_minute)
             with self._verrou:
                 e = self._etat(cle)
-                while self._ouvertures and self._ouvertures[0] < maintenant - 60:
-                    self._ouvertures.popleft()
+                ouvertures = self._ouvertures.setdefault(fournisseur or "", collections.deque())
+                while ouvertures and ouvertures[0] < maintenant - 60:
+                    ouvertures.popleft()
                 attente, raison = 0.0, None
                 if e["jusqua"] > maintenant:
                     attente = e["jusqua"] - maintenant
                     raison = (f"pause de sécurité pour {cle} jusqu'à "
                               f"{time.strftime('%H:%M', time.localtime(e['jusqua']))} ({e['raison']})")
-                elif len(self._ouvertures) >= par_minute:
-                    attente = self._ouvertures[0] + 60 - maintenant
-                elif self._ouvertures and maintenant - self._ouvertures[-1] < 60 / par_minute:
-                    attente = self._ouvertures[-1] + 60 / par_minute - maintenant
+                elif len(ouvertures) >= par_minute:
+                    attente = ouvertures[0] + 60 - maintenant
+                elif ouvertures and maintenant - ouvertures[-1] < 60 / par_minute:
+                    attente = ouvertures[-1] + 60 / par_minute - maintenant
                 if attente <= 0:
-                    self._ouvertures.append(maintenant)
+                    ouvertures.append(maintenant)
                     if travail is not None and travail.attente and travail.attente.startswith("pause de sécurité"):
                         travail.attente = None
                     return True
@@ -112,6 +115,8 @@ class Garde:
     def public(self):
         maintenant = time.time()
         with self._verrou:
-            return {"par_minute": len([t for t in self._ouvertures if t >= maintenant - 60]),
+            par_fournisseur = {f: len([t for t in o if t >= maintenant - 60]) for f, o in self._ouvertures.items()}
+            return {"par_minute": max(par_fournisseur.values(), default=0),
+                    "par_fournisseur": {f: n for f, n in par_fournisseur.items() if n},
                     "pauses": [{"compte": c, "jusqua": e["jusqua"], "raison": e["raison"]}
                                for c, e in self._comptes.items() if e["jusqua"] > maintenant]}

@@ -117,10 +117,47 @@ Les sources HLS (`.m3u8`) sont lues comme par un lecteur : meilleure qualité de
 le direct, puis chaque nouveau segment. Ces sources ne passent ni par le limiteur ni par les pauses de sécurité du
 fournisseur (chacune est sur son propre serveur) et ne sont pas concernées par la comparaison des serveurs.
 
+### Comparer des fournisseurs (essais)
+
+Pour essayer d'autres fournisseurs pendant un mois et garder les meilleurs, ajoutez chacun comme une **nouvelle
+entrée** dans le `source.yml` de Tuliprox (type `xtream`, avec ses alias s'il donne plusieurs comptes), mettez-la dans
+la cible et faites entrer ses chaînes dans les groupes de secours. Le scanner la lit au démarrage et teste ses
+sources chaque nuit comme les autres : chaque fournisseur a ses propres comptes, sa propre file de sources et sa
+propre limite de connexions (Réglages › Sécurité), donc ajouter un fournisseur n'allonge presque pas l'analyse et ne
+fait pas attendre les autres. Le classement choisit déjà la meilleure source de chaque chaîne, tous fournisseurs
+confondus.
+
+L'onglet **Comparer** met les fournisseurs côte à côte sur 7 jours, 30 jours, depuis le début des essais ou sur tout
+l'historique (60 jours), avec une pastille « meilleur » sur chaque ligne :
+
+| Indicateur | Comment il est calculé |
+|---|---|
+| Score global (sur 100) | 40 % disponibilité, 30 % qualité, 15 % stabilité, 15 % démarrage |
+| Chaînes en panne en moyenne | Chaque nuit, les chaînes du fournisseur dont aucune source n'a marché, en moyenne (et en %) ; pire nuit |
+| Qualité moyenne (sur 100) | La meilleure source qui marche de chaque chaîne : résolution, images/s, débit vidéo et son |
+| Stabilité | Note moyenne de tous les tests (gels, lenteur, coupures comptent) |
+| Démarrage, vitesse, gels | Médiane du délai avant la 1re image, vitesse moyenne, gels par test |
+| Tests en échec, refus du fournisseur | Part des tests sans image ; part des refus (HTTP 401, 403, 429, 5xx, connexion impossible), signe de saturation |
+| Pannes pendant un visionnage | Signalées par Tuliprox |
+| 1080p, 50 images/s, HEVC | Part des chaînes dont la meilleure source l'est |
+| Chaînes proposées, exclusives, en 1re place | Chaînes dans la cible, celles que lui seul a, celles où sa source passe en premier aujourd'hui |
+| Prix, prix par chaîne qui marche | À partir du prix par mois saisi |
+| Connexions max, fin d'abonnement | Lues chez le fournisseur ; comptes refusés signalés |
+
+Seuls les tests complets comptent (analyse de nuit, réparations, bouton « Tester ») : chaque source y est lue de la
+même façon, alors que le contrôle rapide de journée ne lit que la 1re source. « Chaînes communes à tous » compare les
+fournisseurs sur les mêmes chaînes seulement ; « Listes gratuites » ajoute ou retire les entrées M3U. Un onglet par
+fournisseur montre ses chaînes en panne nuit par nuit, celles qui tombent le plus souvent, et une fiche à remplir :
+nom affiché, prix par mois, dates de début et de fin d'essai, note. La fin d'essai est rappelée la veille par Telegram
+(notification « Abonnement qui expire »).
+
+Les URL collées dans Réglages › Serveurs sont essayées avec tous les comptes : celles d'un autre fournisseur refusent
+le compte et sont simplement écartées pour lui.
+
 ### Sécurité (anti-bannissement)
 
-Toutes les connexions du scanner au fournisseur (flux et appels d'API, tous comptes confondus) passent par un
-limiteur : 10 par minute au plus, espacées régulièrement. Après 4 refus de suite pour un compte (HTTP 401, 403, 5xx
+Toutes les connexions du scanner à un fournisseur (flux et appels d'API, tous ses comptes confondus) passent par un
+limiteur : 10 par minute au plus, espacées régulièrement. Chaque fournisseur (entrée de Tuliprox) a le sien. Après 4 refus de suite pour un compte (HTTP 401, 403, 5xx
 ou connexion impossible ; une chaîne absente, HTTP 404, ne compte pas), ce compte est mis en pause 15 min, puis 30,
 60… jusqu'à 4 h en cas de récidive. HTTP 429 met en pause tout de suite. La pause s'affiche sur l'accueil et peut
 être levée à la main. Tout se règle dans Réglages › Sécurité. Tuliprox lui-même n'est pas concerné.
@@ -171,6 +208,7 @@ test.
   quand même (son image peut se couper quelques secondes) ou d'attendre la fin du visionnage. La sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son
   historique.
+- **Comparer** : les fournisseurs côte à côte (score, chaînes en panne, qualité…) et un onglet par fournisseur.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
 - **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Notifications, Sécurité). L'onglet **Avancé** regroupe
   les actions rares : lever une pause de sécurité, appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
