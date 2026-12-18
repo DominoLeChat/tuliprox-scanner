@@ -121,7 +121,8 @@ class TestDirectHLS(unittest.TestCase):
         shutil.rmtree(cls.dossier)
 
     def test_direct_parfait(self):
-        m = mesurer(self.base + "/master.m3u8", observation_s=12, rafale_max_s=10, sans_donnees_s=8)
+        # 20 s comme le contrôle rapide : assez de segments pour que la vitesse ne dépende pas d'un seul
+        m = mesurer(self.base + "/master.m3u8", observation_s=20, rafale_max_s=10, sans_donnees_s=8)
         self.assertEqual(m.erreur, "")
         self.assertFalse(m.coupure, m)
         self.assertEqual((m.largeur, m.hauteur), (640, 360))

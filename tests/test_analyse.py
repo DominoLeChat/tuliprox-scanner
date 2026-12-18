@@ -132,5 +132,22 @@ class TestSegmentsEnRetard(unittest.TestCase):
         self.assertLess(r["vitesse_min"], 0.5)
 
 
+class TestPaquetsIrreguliers(unittest.TestCase):
+    """Vidéo reçue par paquets de 2 s arrivant avec jusqu'à 0,9 s de retard, mesure courte : la vitesse moyenne
+    suit la pente et non deux instants pris au hasard."""
+
+    def test_flux_parfait(self):
+        import random
+        for graine in range(200):
+            r = random.Random(graine)
+            pts, m = [(0.05, 0.0), (2.0, 6.0)], 6.0
+            for k in range(1, 12):
+                m += 2
+                pts.append((2.0 + 2 * k + r.uniform(-0.1, 0.9), m))
+            fin = r.uniform(22.5, 25.5)
+            res = analyser([p for p in pts if p[0] <= fin], fin, rafale_max_s=10)
+            self.assertGreater(res["vitesse_min"], 0.9, (graine, res))
+
+
 if __name__ == "__main__":
     unittest.main()

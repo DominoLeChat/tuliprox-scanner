@@ -73,6 +73,16 @@ def _media_a(points, t):
     return m
 
 
+def _pente(serie):
+    """Pente de la droite des moindres carrés (secondes de vidéo par seconde) : un paquet un peu en avance ou en
+    retard la déplace à peine, alors qu'il fausse un calcul entre deux instants."""
+    n = len(serie)
+    mt = sum(t for t, _m in serie) / n
+    mm = sum(m for _t, m in serie) / n
+    var = sum((t - mt) ** 2 for t, _m in serie)
+    return sum((t - mt) * (m - mm) for t, m in serie) / var if var else 0.0
+
+
 def analyser(points, fin_s, rafale_max_s=30.0, avance_s=AVANCE_LECTEUR_S, relance_s=RELANCE_LECTEUR_S,
              fenetre_s=FENETRE_VITESSE_S):
     """points : [(instant en s depuis la requête, secondes de vidéo reçues)], croissants."""
@@ -95,15 +105,23 @@ def analyser(points, fin_s, rafale_max_s=30.0, avance_s=AVANCE_LECTEUR_S, relanc
     res["fin_rafale_s"] = round(fin_rafale, 1)
     duree = fin_s - fin_rafale
     if duree >= 5:
-        res["vitesse_moy"] = round((_media_a(points, fin_s) - _media_a(points, fin_rafale)) / duree, 3)
-        # Pire vitesse sur ~15 s, mesurée d'une arrivée de données à une autre : beaucoup de fournisseurs livrent
-        # le flux par segments de quelques secondes, une fenêtre fixe tomberait entre deux segments et sous-estimerait.
-        arrivees, m_prec = [], None
+        arrivees, m_prec = [], None              # instants où de la vidéo arrive
         for t, m in points:
             if m_prec is None or m > m_prec:
                 arrivees.append((t, m))
             m_prec = m
         arrivees = [a for a in arrivees if a[0] >= fin_rafale]
+        # Vitesse moyenne d'une arrivée à l'autre : un flux livré par paquets (segments HLS, progression de ffmpeg)
+        # mesuré depuis un instant quelconque serait faussé d'un paquet. Si plus rien n'arrive à la fin, l'attente compte.
+        if len(arrivees) >= 3 and arrivees[-1][0] - arrivees[0][0] >= 5:
+            serie = list(arrivees)
+            if fin_s - arrivees[-1][0] > TOLERANCE_FENETRE_S:
+                serie.append((fin_s, arrivees[-1][1]))
+            res["vitesse_moy"] = round(_pente(serie), 3)
+        else:
+            res["vitesse_moy"] = round((_media_a(points, fin_s) - _media_a(points, fin_rafale)) / duree, 3)
+        # Pire vitesse sur ~15 s, mesurée d'une arrivée de données à une autre : beaucoup de fournisseurs livrent
+        # le flux par segments de quelques secondes, une fenêtre fixe tomberait entre deux segments et sous-estimerait.
         # Un segment livré un peu en retard (rechargement de playlist, réseau) ferait croire à une source lente : la
         # fenêtre peut se finir sur l'arrivée suivante ou l'une des ~3 s suivantes, la plus favorable. Une source
         # vraiment lente l'est sur toutes. La fin de la mesure ne compte que si plus rien n'arrive depuis ~3 s.
