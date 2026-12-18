@@ -22,6 +22,7 @@ EVENEMENTS = {
     "expiration": "notif_expiration",
     "analyse": "notif_analyse",
     "maj": "notif_maj",
+    "comparaison": "notif_comparaison",
 }
 
 

@@ -24,6 +24,15 @@ COMPORTEMENTS = {
     4: ("h264_720.ts", 0.75, None), 5: ("h264_720.ts", 1.0, "coupe"), 7: ("h264_720.ts", 1.0, "gel"),
     8: ("hevc_1080.ts", 0.8, None), 9: ("h264_720.ts", 1.0, "muet"),
 }
+CATEGORIES = [{"category_id": "1", "category_name": "FR | TNT"}, {"category_id": "2", "category_name": "UK | General"}]
+CATALOGUE = [  # get_live_streams : le dernier chiffre du numéro donne le comportement (voir plus haut)
+    {"stream_id": 1001, "name": "FR: TF1 HD", "epg_channel_id": "", "category_id": "1"},
+    {"stream_id": 1012, "name": "FR: TF1 FHD", "epg_channel_id": "TF1.fr", "category_id": "1"},
+    {"stream_id": 2001, "name": "|FR| GULLI", "epg_channel_id": "", "category_id": "1"},
+    {"stream_id": 3004, "name": "M6 HD", "epg_channel_id": "", "category_id": "1"},
+    {"stream_id": 4005, "name": "ARTE", "epg_channel_id": "Arte.fr", "category_id": "1"},
+    {"stream_id": 5001, "name": "UK: BBC One HD", "epg_channel_id": "BBCOne.uk", "category_id": "2"},
+]
 CONNEXIONS = {}
 VERROU = threading.Lock()
 
@@ -35,6 +44,15 @@ class G(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/player_api.php") and "action=get_live_" in self.path:
+            import json
+            corps = json.dumps(CATEGORIES if "categories" in self.path else CATALOGUE).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(corps)))
+            self.end_headers()
+            self.wfile.write(corps)
+            return
         if self.path.startswith("/player_api.php"):
             corps = b'{"user_info": {"auth": 1, "status": "Active", "exp_date": "1830000000", "max_connections": "1", "active_cons": "0"}}'
             self.send_response(200)

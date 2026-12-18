@@ -5,11 +5,13 @@ import hmac
 import json
 import logging
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import classement, serveurs
+from . import essais as essais_mod
 from .reglages import connexion_publique, definitions_pour_ui
 
 STATIQUE = os.path.join(os.path.dirname(__file__), "static")
@@ -89,8 +91,12 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                                         for c in moteur._comptes_a_comparer()]})
             elif url.path == "/api/comparaison":
                 q = parse_qs(url.query)
-                self._json(moteur.comparaison(q.get("periode", ["30"])[0], q.get("communes", ["0"])[0] == "1",
+                res = dict(moteur.comparaison(q.get("periode", ["30"])[0], q.get("communes", ["0"])[0] == "1",
                                               q.get("listes", ["1"])[0] != "0"))
+                res.update(essais=moteur.essais_publics(), topo=moteur.base.lire("dernier_topo"),
+                           essais_nuit=reglages.essais_nuit, essais_fin=reglages.essais_fin,
+                           iptvorg_france=essais_mod.IPTVORG_FRANCE)
+                self._json(res)
             elif url.path == "/api/journal":
                 self._json(list(journal.lignes))
             elif url.path == "/api/historique":
@@ -114,6 +120,18 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                     moteur.invalider()
                     logging.getLogger("web").info("Réglages enregistrés")
                 self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
+            elif url.path == "/api/essai":
+                id_, erreurs = moteur.enregistrer_essai(corps)
+                self._json({"ok": not erreurs, "erreurs": erreurs, "id": id_}, 200 if not erreurs else 400)
+            elif url.path == "/api/essai/supprimer":
+                ok = moteur.supprimer_essai(str(corps.get("id") or ""))
+                self._json({"ok": ok}, 200 if ok else 404)
+            elif url.path == "/api/essai/preparer":
+                id_ = str(corps.get("id") or "")
+                if id_ not in moteur.essais():
+                    return self._json({"ok": False}, 404)
+                threading.Thread(target=moteur.preparer_essai, args=(id_,), daemon=True).start()
+                self._json({"ok": True})
             elif url.path == "/api/fournisseur":
                 erreurs = moteur.modifier_fiche(str(corps.get("entree") or ""), corps)
                 self._json({"ok": not erreurs, "erreurs": erreurs}, 200 if not erreurs else 400)
@@ -123,7 +141,7 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                     version.maintenant()
                     return self._json({"message": "vérification lancée"})
                 if genre not in ("complet", "controle", "chaine", "stop", "appliquer", "actualiser", "recommencer",
-                                 "reinitialiser", "serveurs", "lever_pause", "tester_notif"):
+                                 "reinitialiser", "serveurs", "lever_pause", "tester_notif", "essais"):
                     return self._json({"erreur": "action inconnue"}, 400)
                 self._json({"message": moteur.demander(genre, corps.get("cle"), bool(corps.get("force")))})
             else:
