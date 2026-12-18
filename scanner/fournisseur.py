@@ -91,17 +91,18 @@ RELECTURE_M3U_S = 1800
 _OUVREUR = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def lire_m3u(texte):
-    """[(titre affiché, tvg-name, url)] d'une liste M3U."""
+def lire_m3u(texte, avec_guide=False):
+    """[(titre affiché, tvg-name, url)] d'une liste M3U ; avec_guide : (titre, tvg-name, url, tvg-id)."""
     entrees, attente = [], None
     for ligne in texte.splitlines():
         ligne = ligne.strip()
         if ligne.startswith("#EXTINF"):
             nom = re.search(r'tvg-name="([^"]*)"', ligne)
+            guide = re.search(r'tvg-id="([^"]*)"', ligne)
             titre = ligne.rsplit(",", 1)[1].strip() if "," in ligne else ""
-            attente = (titre, nom.group(1).strip() if nom else "")
+            attente = (titre, nom.group(1).strip() if nom else "", guide.group(1).strip() if guide else "")
         elif ligne and not ligne.startswith("#") and attente is not None:
-            entrees.append((attente[0], attente[1], ligne))
+            entrees.append((attente[0], attente[1], ligne, attente[2]) if avec_guide else (attente[0], attente[1], ligne))
             attente = None
     return entrees
 
@@ -115,6 +116,7 @@ class ListeM3U:
     priorite: int = 0
     m3u = True
     _cache: dict = field(default_factory=dict, repr=False)
+    _entrees: list = field(default_factory=list, repr=False)
     _lu: float = field(default=0.0, repr=False)
     _verrou: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -138,22 +140,29 @@ class ListeM3U:
         with open(chemin, encoding="utf-8", errors="replace") as f:
             return f.read()
 
-    def url_membre(self, membre):
-        """Adresse de la source dans la liste, trouvée par son titre (ou son nom), comme Tuliprox l'affiche."""
+    def _lire(self):
         with self._verrou:
             if time.time() - self._lu > RELECTURE_M3U_S or not self._cache:
                 try:
-                    entrees = lire_m3u(self._telecharger())
+                    entrees = lire_m3u(self._telecharger(), avec_guide=True)
                     cache = {}
-                    for titre, nom, url in entrees:
+                    for titre, nom, url, _guide in entrees:
                         for cle in (titre, nom):
                             if cle:
                                 cache.setdefault(cle.casefold(), url)
-                    self._cache, self._lu = cache, time.time()
+                    self._cache, self._entrees, self._lu = cache, entrees, time.time()
                 except (OSError, ValueError) as e:
                     log.warning("Liste M3U de l'entrée %s illisible (%s) : %s", self.entree, self.url, e)
                     self._lu = time.time() - RELECTURE_M3U_S + 120      # nouvel essai dans 2 min
-            cache = self._cache
+            return self._cache, self._entrees
+
+    def chaines(self):
+        """[(titre, tvg-id)] des chaînes de la liste."""
+        return [(titre, guide) for titre, _nom, _url, guide in self._lire()[1] if titre]
+
+    def url_membre(self, membre):
+        """Adresse de la source dans la liste, trouvée par son titre (ou son nom), comme Tuliprox l'affiche."""
+        cache = self._lire()[0]
         for cle in (membre.get("titre"), membre.get("nom")):
             if cle and cle.casefold() in cache:
                 return cache[cle.casefold()]

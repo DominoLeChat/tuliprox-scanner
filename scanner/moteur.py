@@ -13,6 +13,7 @@ import time
 from . import classement, masquage, serveurs
 from .garde import Garde
 from .notifications import Notifications, esc
+from . import sources_gratuites
 from .fournisseur import Compte, lire_comptes, lire_listes
 from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
@@ -226,6 +227,7 @@ class Moteur:
                                 "nom": m.get("name", "")})
             if membres:
                 groupes.append({"cle": g["key"], "origine": g.get("origin"), "vid": g.get("group_vid"),
+                                "epg": g.get("epg_channel_id") or "",
                                 "nom": g.get("name") or g["key"], "theme": g.get("playlist_group") or "",
                                 "logo": g.get("logo") or "", "membres": membres})
         groupes.sort(key=lambda g: g["nom"].lower())
@@ -1070,6 +1072,8 @@ class Moteur:
         auto = {c["auto_key"]: c for c in neuves.get("auto_overrides", [])}
         manuels = {m["id"]: m for m in neuves.get("groups", [])}
         ignores = 0
+        listes = set(self.listes)
+        gratuites = self._sources_gratuites_a_ajouter()
         for g in self.groupes:
             sources = ordre.get(g["cle"])
             if not sources:
@@ -1077,12 +1081,34 @@ class Moteur:
             refs = [{"input": s["entree"], "stream_id": s["stream_id"]} for s in sources]
             if g["origine"] == "Manual":
                 mg = manuels.get(g["cle"])
-                if mg is None or not all(set(x) <= {"input", "stream_id"} and x.get("stream_id")
+                if mg is None or not all((set(x) <= {"input", "stream_id"} and x.get("stream_id"))
+                                         or sources_gratuites.est_selecteur_liste(x, listes)
                                          for x in mg.get("members", [])):
                     ignores += 1
                     continue
-                connus = {(x["input"], str(x["stream_id"])) for x in mg["members"]}
-                mg["members"] = [r for r in refs if (r["input"], r["stream_id"]) in connus]
+                connus = {(x["input"], str(x["stream_id"])) for x in mg["members"] if "stream_id" in x}
+                selecteurs = [x for x in mg["members"] if "stream_id" not in x]
+                # flux des listes M3U pas encore dans le groupe : ajoutés comme sélecteurs, en dernier
+                deja = {(mb["entree"], (mb.get("titre") or "").casefold()) for mb in g["membres"]}
+                for entree, titre, tvg_id in gratuites:
+                    if (entree, titre.casefold()) in deja:
+                        continue
+                    if sources_gratuites.correspond(g, titre, tvg_id) and not any(
+                            x["input"] == entree and titre.casefold() in
+                            {(x.get("name") or "").casefold(), (x.get("title") or "").casefold()} for x in selecteurs):
+                        selecteurs.append({"input": entree, "name": titre})
+                        log.info("%s : source gratuite « %s » ajoutée au groupe", g["nom"], titre)
+                membres, places = [], set()
+                for s, r in zip(sources, refs):
+                    if (r["input"], r["stream_id"]) in connus:
+                        membres.append(r)
+                        continue
+                    sel = next((x for x in selecteurs if id(x) not in places and
+                                sources_gratuites.selecteur_vise(x, s)), None)
+                    if sel is not None:
+                        places.add(id(sel))
+                        membres.append(sel)
+                mg["members"] = membres + [x for x in selecteurs if id(x) not in places]
                 mg["policy"] = "priority"
             else:
                 entree = auto.get(g["cle"])
@@ -1095,6 +1121,60 @@ class Moteur:
         if ignores:
             log.info("%d groupe(s) manuel(s) à sélecteurs laissé(s) tel(s) quel(s)", ignores)
         return neuves
+
+    def _sources_gratuites_a_ajouter(self):
+        """[(entrée, titre, tvg-id)] des flux des listes M3U à ranger dans les groupes (réglage activé)."""
+        if not self.reglages.sources_gratuites_groupes:
+            return []
+        res = []
+        for entree, liste in self.listes.items():
+            if liste.url == self.reglages.sources_gratuites_url.strip() or entree == sources_gratuites.NOM_ENTREE:
+                res += [(entree, titre, tvg_id) for titre, tvg_id in liste.chaines()]
+        return res
+
+    def ajouter_entree_gratuite(self):
+        """Ajoute la liste des sources gratuites à source.yml si elle n'y est pas, puis redémarre Tuliprox."""
+        url = (self.reglages.sources_gratuites_url or "").strip()
+        if not url or any(l.url == url for l in self.listes.values()):
+            return None
+        if time.time() - getattr(self, "_essai_entree_gratuite", 0) < 3600:
+            return None
+        self._essai_entree_gratuite = time.time()
+        try:
+            copie = sources_gratuites.ajouter_entree(self.cx.source_yml, url, self.cx.cible)
+        except (OSError, ValueError) as e:
+            msg = f"entrée des sources gratuites non ajoutée à source.yml : {e}"
+            if isinstance(e, OSError) and e.errno in (30, 13):
+                msg += " (le fichier est monté en lecture seule : retirez « :ro » du volume)"
+            log.error("%s", msg)
+            return {"ok": False, "message": msg}
+        self._recharger_comptes()
+        if copie is None:
+            return None
+        log.warning("source.yml : entrée « %s » ajoutée (%s), sauvegarde : %s", sources_gratuites.NOM_ENTREE, url, copie)
+        travail = Travail("serveurs", "Redémarrage de Tuliprox (sources gratuites)", 1)
+        with self._verrou:
+            self.travail = travail
+        try:
+            self._attendre_libre(travail)          # jamais pendant un visionnage
+            ok, msg = serveurs.redemarrer_tuliprox()
+        finally:
+            with self._verrou:
+                self.travail = None
+        if not ok:
+            msg = f"source.yml modifié (sources gratuites), mais {msg} : redémarrez Tuliprox vous-même"
+            log.warning("%s", msg)
+            return {"ok": False, "message": msg, "sauvegarde": copie}
+        log.info("%s ; attente du retour de Tuliprox…", msg)
+        time.sleep(15)
+        for _ in range(60):
+            if self.charger_groupes():
+                break
+            time.sleep(5)
+        self.invalider()
+        self.notif.envoyer("serveur", f"🆓 <b>Sources gratuites</b> : entrée {sources_gratuites.NOM_ENTREE} ajoutée à "
+                                      f"Tuliprox, ses flux rejoignent les groupes de secours.")
+        return {"ok": True, "message": "entrée des sources gratuites ajoutée et Tuliprox redémarré", "sauvegarde": copie}
 
     def appliquer(self):
         if not self.groupes:
@@ -1227,6 +1307,8 @@ class Moteur:
                 return
         if time.time() - self._derniere_sync > 900 or (self._activite_depuis_sync and not self.occupe):
             self.synchroniser_sante()
+        if not self.travail and not self.occupe:
+            self.ajouter_entree_gratuite()
         self.appliquer_si_besoin()
         self.maj_masquage()
 

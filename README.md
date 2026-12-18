@@ -103,6 +103,16 @@ lit l'adresse de la liste dans `source.yml` (entrée `type: m3u`), y retrouve ch
 à sa propre adresse, comme les autres : délai, vitesse, coupures, codec, résolution. Elle est donc classée face aux
 sources du fournisseur et ne passe devant que si elle est meilleure ou si celles du fournisseur tombent.
 
+**Ajout automatique.** Collez l'adresse de la liste dans **Réglages › Sources gratuites**
+(ex. `http://192.168.0.16:8095/iptvorg.m3u`). Le scanner :
+1. ajoute à `source.yml` (monté sans `:ro`) une entrée M3U `iptvorg`, avec le guide `xmltvfr.xml.gz` du même service,
+   et la rattache à la source de la cible ; le reste du fichier est gardé à l'identique (copie dans
+   `/data/sauvegardes`), puis Tuliprox est redémarré, jamais pendant un visionnage ;
+2. ajoute chaque flux de la liste au groupe de secours manuel de sa chaîne, reconnu par l'identifiant du guide
+   (`xfr.Arte.fr`) ou par le nom, sous forme de sélecteur `{ input: iptvorg, name: "Arte (iptv-org)" }` : il
+   survit à un changement d'identifiant du flux dans Tuliprox. Le scanner le classe ensuite avec les autres sources.
+   Les groupes manuels à sélecteurs écrits à la main (`name_regex`…) et les groupes automatiques ne sont pas touchés.
+
 Les sources HLS (`.m3u8`) sont lues comme par un lecteur : meilleure qualité de la playlist, départ 3 segments avant
 le direct, puis chaque nouveau segment. Ces sources ne passent ni par le limiteur ni par les pauses de sécurité du
 fournisseur (chacune est sur son propre serveur) et ne sont pas concernées par la comparaison des serveurs.

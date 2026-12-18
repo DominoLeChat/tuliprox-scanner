@@ -88,6 +88,14 @@ DEFINITIONS = [
      "pendant un visionnage. Si la 1re URL change, une analyse complète est relancée."),
     ("serveurs_auto_jours", 7, 0, 60, "Refaire la comparaison tous les N jours (0 = à la main)",
      "Juste avant l'analyse de nuit."),
+    ("Sources gratuites", None, None, None, None, None),
+    ("sources_gratuites_url", "", None, None, "Adresse de la liste iptv-org filtrée",
+     "Celle de xmltvfr-tuliprox, ex. http://192.168.0.16:8095/iptvorg.m3u. Le scanner ajoute l'entrée « iptvorg » "
+     "(avec le guide du même service) dans source.yml (monté sans « :ro ») et à la cible, puis redémarre Tuliprox, "
+     "jamais pendant un visionnage. Vide = désactivé."),
+    ("sources_gratuites_groupes", True, None, None, "Ajouter chaque flux au groupe de secours de sa chaîne",
+     "Reconnu par l'identifiant du guide ou par le nom. Le flux est ensuite testé et classé comme les autres sources : "
+     "il ne passe devant que s'il est meilleur ou si celles du fournisseur tombent."),
     ("Notifications", None, None, None, None, None),
     ("telegram_token", "", None, None, "Jeton du bot Telegram",
      "Celui de Tuliprox convient (config.yml › messaging › telegram › bot_token)."),
