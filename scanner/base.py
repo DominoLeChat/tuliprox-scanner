@@ -12,13 +12,14 @@ CREATE TABLE IF NOT EXISTS tests (
     entree TEXT NOT NULL,
     stream_id TEXT NOT NULL,
     compte TEXT,
-    genre TEXT NOT NULL,            -- complet, controle
+    genre TEXT NOT NULL,            -- complet, controle, soir
     note REAL NOT NULL,             -- 0..1
     poids REAL NOT NULL,
     verdict TEXT,
     mesure TEXT                      -- JSON de la mesure
 );
 CREATE INDEX IF NOT EXISTS tests_source ON tests (entree, stream_id, ts);
+CREATE INDEX IF NOT EXISTS tests_ts ON tests (ts);
 CREATE TABLE IF NOT EXISTS incidents (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
@@ -38,8 +39,12 @@ class Base:
         os.makedirs(os.path.dirname(chemin) or ".", exist_ok=True)
         self._cx = sqlite3.connect(chemin, check_same_thread=False, isolation_level=None)
         self._cx.execute("PRAGMA journal_mode=WAL")
+        self._cx.execute("PRAGMA synchronous=NORMAL")       # avec WAL : pas de corruption, bien moins d'écritures disque
         self._cx.executescript(SCHEMA)
         self._verrou = threading.Lock()
+        # Ce que lit le classement (refait après chaque test), gardé en mémoire et complété au fil des tests
+        self._memoire = None
+        self._memoire_verrou = threading.RLock()
         self.purger()
 
     def _ex(self, sql, args=()):
@@ -48,45 +53,86 @@ class Base:
 
     def purger(self):
         limite = time.time() - CONSERVATION_JOURS * 86400
-        self._ex("DELETE FROM tests WHERE ts < ?", (limite,))
-        self._ex("DELETE FROM incidents WHERE ts < ?", (limite,))
+        with self._memoire_verrou:
+            self._ex("DELETE FROM tests WHERE ts < ?", (limite,))
+            self._ex("DELETE FROM incidents WHERE ts < ?", (limite,))
+            self._memoire = None
 
     def vider(self):
         """Efface l'historique des tests et des pannes (les réglages sont gardés)."""
-        self._ex("DELETE FROM tests")
-        self._ex("DELETE FROM incidents")
-        for cle in ("dernier_complet", "dernier_controle", "nuit_faite", "analyse_en_cours"):
+        with self._memoire_verrou:
+            self._ex("DELETE FROM tests")
+            self._ex("DELETE FROM incidents")
+            self._memoire = None
+        for cle in ("dernier_complet", "dernier_controle", "nuit_faite", "analyse_en_cours", "soir_fait", "nuit_avant",
+                    "resume_nuit"):
             self._ex("DELETE FROM etat WHERE cle=?", (cle,))
 
     def ajouter_test(self, entree, stream_id, compte, genre, note, poids, verdict, mesure):
-        self._ex("INSERT INTO tests (ts, entree, stream_id, compte, genre, note, poids, verdict, mesure) "
-                 "VALUES (?,?,?,?,?,?,?,?,?)",
-                 (time.time(), entree, str(stream_id), compte, genre, note, poids, verdict, json.dumps(mesure)))
+        ts, cle = time.time(), (entree, str(stream_id))
+        with self._memoire_verrou:
+            self._ex("INSERT INTO tests (ts, entree, stream_id, compte, genre, note, poids, verdict, mesure) "
+                     "VALUES (?,?,?,?,?,?,?,?,?)",
+                     (ts, *cle, compte, genre, note, poids, verdict, json.dumps(mesure)))
+            if self._memoire is not None:
+                mem = self._memoire
+                mem["tests"].setdefault(cle, []).append((ts, note, poids))
+                mem["derniers"][cle] = {"ts": ts, "genre": genre, "note": note, "verdict": verdict}
+                if mesure.get("vcodec") or mesure.get("acodec"):
+                    mem["infos"][cle] = dict(mesure)
 
     def ajouter_incident(self, entree, stream_id, detail):
-        self._ex("INSERT INTO incidents (ts, entree, stream_id, detail) VALUES (?,?,?,?)",
-                 (time.time(), entree, str(stream_id), detail))
+        ts, cle = time.time(), (entree, str(stream_id))
+        with self._memoire_verrou:
+            self._ex("INSERT INTO incidents (ts, entree, stream_id, detail) VALUES (?,?,?,?)", (ts, *cle, detail))
+            if self._memoire is not None:
+                self._memoire["incidents"].setdefault(cle, []).append((ts, 0.0, 1.0))
+
+    def _charger_memoire(self):
+        """À appeler avec _memoire_verrou."""
+        if self._memoire is None:
+            mem = {"tests": {}, "incidents": {}, "infos": {}, "derniers": {}}
+            for e, s, ts, note, poids in self._ex("SELECT entree, stream_id, ts, note, poids FROM tests ORDER BY ts"):
+                mem["tests"].setdefault((e, s), []).append((ts, note, poids))
+            for e, s, ts in self._ex("SELECT entree, stream_id, ts FROM incidents ORDER BY ts"):
+                mem["incidents"].setdefault((e, s), []).append((ts, 0.0, 1.0))
+            for cle in mem["tests"]:
+                # du plus récent au plus ancien, jusqu'à une mesure qui a vu le codec : souvent la première ligne
+                for avant in range(0, len(mem["tests"][cle]), 20):
+                    for ts, genre, note, verdict, mesure in self._ex(
+                            "SELECT ts, genre, note, verdict, mesure FROM tests WHERE entree=? AND stream_id=? "
+                            "ORDER BY ts DESC LIMIT 20 OFFSET ?", (*cle, avant)):
+                        mem["derniers"].setdefault(cle, {"ts": ts, "genre": genre, "note": note, "verdict": verdict})
+                        m = json.loads(mesure or "{}")
+                        if m.get("vcodec") or m.get("acodec"):
+                            mem["infos"][cle] = m
+                            break
+                    if cle in mem["infos"]:
+                        break
+            self._memoire = mem
+        return self._memoire
 
     def observations(self, avec_incidents=True):
         """{(entrée, id): [(ts, note, poids)]} : tests, et pannes réelles (note 0, poids 1)."""
-        obs = {}
-        for e, s, ts, note, poids in self._ex("SELECT entree, stream_id, ts, note, poids FROM tests"):
-            obs.setdefault((e, s), []).append((ts, note, poids))
-        if avec_incidents:
-            for e, s, ts in self._ex("SELECT entree, stream_id, ts FROM incidents"):
-                obs.setdefault((e, s), []).append((ts, 0.0, 1.0))
+        with self._memoire_verrou:
+            mem = self._charger_memoire()
+            obs = {cle: list(l) for cle, l in mem["tests"].items()}
+            if avec_incidents:
+                for cle, l in mem["incidents"].items():
+                    obs.setdefault(cle, []).extend(l)
         return obs
 
     def dernieres_infos(self):
         """Dernière mesure complète réussie (codec, débits…) et dernier test de chaque source."""
-        infos, derniers = {}, {}
-        for e, s, ts, genre, note, verdict, mesure in self._ex(
-                "SELECT entree, stream_id, ts, genre, note, verdict, mesure FROM tests ORDER BY ts"):
-            m = json.loads(mesure or "{}")
-            derniers[(e, s)] = {"ts": ts, "genre": genre, "note": note, "verdict": verdict}
-            if m.get("vcodec") or m.get("acodec"):
-                infos[(e, s)] = m
-        return infos, derniers
+        with self._memoire_verrou:
+            mem = self._charger_memoire()
+            return dict(mem["infos"]), dict(mem["derniers"])
+
+    def notes_soir(self, depuis):
+        """{(entrée, id): (note moyenne, nombre)} des tests du soir."""
+        return {(e, s): (round(note, 3), n) for e, s, note, n in self._ex(
+            "SELECT entree, stream_id, AVG(note), COUNT(*) FROM tests WHERE ts >= ? AND genre='soir' GROUP BY 1, 2",
+            (depuis,))}
 
     def nb_incidents(self, depuis):
         compte = {}

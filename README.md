@@ -13,6 +13,7 @@ chaud, sans redémarrage.
 |---|---|
 | Chaque nuit (01:00–06:30 par défaut) | **Analyse complète** : chaque source est lue ~40 s chez le fournisseur, sur tous les comptes en parallèle (réglable). Une erreur de connexion est réessayée une fois, comme le fait Tuliprox. L’ordre est envoyé à Tuliprox toutes les 2 min pendant l’analyse. |
 | En journée, toutes les 3 h | **Contrôle rapide** : la 1re source de chaque chaîne est lue 20 s, sur le compte de secours seulement. Si elle ne démarre pas, la suivante est essayée et passe devant. |
+| Le soir (19:00–22:30 par défaut) | **Test du soir** : les 3 meilleures sources des chaînes prioritaires sont lues comme la nuit, à l'heure où les fournisseurs sont chargés. |
 | Au démarrage du conteneur | Analyse complète si la dernière date de plus de 24 h. |
 | À la demande | Boutons dans l'interface : analyse complète, contrôle rapide, une seule chaîne, recommencer l'analyse depuis le début, tout réinitialiser (efface l'historique des tests). |
 | Dès que quelqu'un regarde | Les tests s'arrêtent tout de suite (moins de 2 s) et reprennent 15 min après le dernier visionnage. |
@@ -210,6 +211,15 @@ secours : elle est retestée à chaque analyse et revient dès qu'un test (analy
 sont en panne en même temps (panne du fournisseur). Une copie de l'ancien fichier est gardée dans
 `/data/sauvegardes`. Réglages › Classement pour désactiver ou ajuster.
 
+### Test du soir
+
+L'analyse complète a lieu la nuit, quand les fournisseurs sont peu chargés. Une fois par soirée, si personne ne regarde
+depuis 15 min, le scanner reteste donc les meilleures sources des chaînes prioritaires (Réglages › Classement ; sans
+chaîne prioritaire, les 15 premières de la liste) : toutes les 1res sources d'abord, puis les 2es… Ces tests comptent dans
+la fiabilité comme ceux de la nuit : une source saturée le soir perd sa place. Ils n'entrent pas dans la comparaison des
+fournisseurs. Si quelqu'un allume la TV, le test s'arrête et reprend plus tard dans la soirée. Réglages › Planning pour
+les heures, le nombre de chaînes et de sources, ou pour le désactiver.
+
 ### Réparation rapide
 
 Quand une source lâche pendant qu'on regarde (Tuliprox le signale dans son état de santé), la chaîne est retestée
@@ -236,7 +246,9 @@ Hors de l'accueil, l'état de Tuliprox et l'opération en cours tiennent dans un
   Arrêter ; pendant une comparaison des serveurs, le détail URL par URL en direct), puis deux cartes : **Chaînes** (chaînes
   fiables, prochaines analyses, boutons « Analyser toutes les chaînes » ou « Reprendre l'analyse » et « Contrôle
   rapide ») et **Serveurs** (serveur actuel et date d'expiration de chaque compte, dernière comparaison, « Comparer les serveurs »).
-- **Chaînes** : « Tester » lance le test d'une chaîne tout de suite, avant la file et l'analyse en cours (qui
+  La carte **Cette nuit** montre ce que la dernière analyse de nuit a changé : 1res sources remplacées, chaînes tombées
+  en panne, chaînes revenues.
+- **Chaînes** : tri (moins sûres, test le plus ancien ou le plus récent) et filtre par thème. « Tester » lance le test d'une chaîne tout de suite, avant la file, l'analyse et le contrôle en cours (qui
   reprend ensuite), sans le délai après un visionnage. Si quelqu'un regarde, une confirmation propose de tester
   quand même (son image peut se couper quelques secondes) ou d'attendre la fin du visionnage. La sûreté estimée de chaque chaîne, sa 1re source, et en dépliant, toutes les sources avec leur
   fiabilité, leur qualité, leur dernier test et la raison de leur place. Un clic sur une source affiche son

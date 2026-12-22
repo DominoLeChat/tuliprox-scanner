@@ -1,6 +1,7 @@
 """Interface web (page unique) et petite API JSON."""
 import base64
 import collections
+import gzip
 import hmac
 import json
 import logging
@@ -53,14 +54,20 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
             self.end_headers()
             return False
 
-        def _json(self, donnees, statut=200):
-            corps = json.dumps(donnees, ensure_ascii=False).encode()
+        def _envoyer(self, corps, type_, statut=200):
             self.send_response(statut)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if len(corps) > 2000 and "gzip" in self.headers.get("Accept-Encoding", ""):
+                corps = gzip.compress(corps, compresslevel=5)
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Type", type_)
+            self.send_header("Vary", "Accept-Encoding")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(corps)))
             self.end_headers()
             self.wfile.write(corps)
+
+        def _json(self, donnees, statut=200):
+            self._envoyer(json.dumps(donnees, ensure_ascii=False).encode(), "application/json; charset=utf-8", statut)
 
         def do_GET(self):
             url = urlparse(self.path)
@@ -71,12 +78,7 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
             if url.path in ("/", "/index.html"):
                 with open(os.path.join(STATIQUE, "index.html"), "rb") as f:
                     corps = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(corps)))
-                self.end_headers()
-                self.wfile.write(corps)
+                self._envoyer(corps, "text/html; charset=utf-8")
             elif url.path == "/api/etat":
                 self._json(dict(etat(moteur, connexion), version=version.public()))
             elif url.path == "/api/chaines":
@@ -172,6 +174,7 @@ def etat(moteur, connexion):
         "file": [{"genre": g, "cle": c} for g, c in list(moteur.demandes)],
         "echeances": moteur.prochaines_echeances(),
         "derniere_application": moteur.derniere_application,
+        "resume_nuit": moteur.base.lire("resume_nuit"),
         "dernier_complet": moteur.base.lire("dernier_complet"),
         "analyse_interrompue": None if t and t.genre == "complet" else moteur.analyse_interrompue(),
         "serveurs": _resume_serveurs(moteur),
@@ -202,9 +205,10 @@ def _resume_serveurs(moteur):
 
 def chaines(moteur):
     cl = moteur.classement()
+    soir = moteur.base.notes_soir(time.time() - 14 * 86400)
     sortie = []
     for g in moteur.groupes:
-        sources = cl.get(g["cle"], [])
+        sources = [dict(s, soir=soir.get((s["entree"], str(s["stream_id"])))) for s in cl.get(g["cle"], [])]
         sortie.append({"cle": g["cle"], "nom": g["nom"], "theme": g["theme"], "logo": g["logo"],
                        "fiabilite": round(classement.fiabilite_chaine(sources), 3), "sources": sources})
     return sortie
