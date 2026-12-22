@@ -68,6 +68,14 @@
     padding: 10px 16px; border-radius: 10px; background: var(--texte); color: var(--fond); box-shadow: 0 4px 16px rgba(0,0,0,.25);
     opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; pointer-events: none; }
   #annonce.visible { opacity: 1; visibility: visible; }
+  .logo { width: 34px; height: 22px; object-fit: contain; vertical-align: middle; margin-right: 8px; }
+  .nuit { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; margin-top: 8px; }
+  .nuit ul { margin: 4px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .nuit li { padding: 3px 0; }
+  .barres { display: flex; align-items: flex-end; gap: 3px; height: 56px; margin: 8px 0 4px; }
+  .barres i { flex: 1 1 0; max-width: 22px; min-height: 4px; border-radius: 3px 3px 0 0; background: var(--ok); }
+  .barres i.moyen { background: var(--moyen); } .barres i.ko { background: var(--ko); }
+  .barres i.soir { box-shadow: 0 3px 0 var(--accent); }
   dialog { border: 1px solid var(--ligne); border-radius: 10px; background: var(--carte); color: var(--texte); max-width: 900px; width: 95vw; }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   .message { margin-top: 8px; min-height: 1.2em; }
@@ -99,6 +107,8 @@
   svg.jours text { fill: var(--doux); font-size: 10px; }
   .section-titre { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
   @media (max-width: 700px) { header { padding: 12px 12px 0; } main { padding: 0 12px 40px; } nav { gap: 0; } nav a { padding: 10px 9px; } }
+  /* dans une cellule, un bloc défilant prend la largeur de son contenu : on la borne à l’écran */
+  @media (max-width: 700px) { tr.detail td { padding-left: 8px; } tr.detail .defile { max-width: calc(100vw - 42px); } }
   @media (max-width: 700px) { .action-av { grid-template-columns: 1fr; } }
   @media (max-width: 700px) { .reglage { grid-template-columns: 1fr; } .reglage .aide { grid-column: 1; } .cache-mobile { display: none; } }
 </style>
@@ -121,6 +131,7 @@
 
   <section id="onglet-accueil">
     <section class="carte" id="etat">Chargement…</section>
+    <section class="carte" id="carte-nuit" hidden></section>
     <div class="deux" style="margin-bottom:14px">
       <section class="carte" id="carte-chaines"></section>
       <section class="carte" id="carte-serveurs"></section>
@@ -130,6 +141,13 @@
   <section id="onglet-chaines" hidden>
     <div class="outils">
       <input type="search" id="recherche" placeholder="Rechercher une chaîne…">
+      <select id="tri" aria-label="Trier les chaînes">
+        <option value="liste">Ordre de la liste</option>
+        <option value="surete">Les moins sûres d'abord</option>
+        <option value="ancien">Test le plus ancien d'abord</option>
+        <option value="recent">Test le plus récent d'abord</option>
+      </select>
+      <select id="theme" aria-label="Filtrer par thème"><option value="">Tous les thèmes</option></select>
       <label><input type="checkbox" id="problemes"> Seulement les chaînes à surveiller</label>
       <span class="doux petit-texte" id="compte-chaines"></span>
     </div>
@@ -205,7 +223,14 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-let CHAINES = [], OUVERTES = new Set(), DERNIER_FAIT = null;
+// n'écrit que ce qui a changé : l'état se rafraîchit toutes les 3 s sans perdre le focus ni un clic en cours
+const POSES = {};
+function poser(sel, html) {
+  if (POSES[sel] === html) return false;
+  POSES[sel] = html; $(sel).innerHTML = html;
+  return true;
+}
+let CHAINES = [], CHAINES_PERIMEES = false, OUVERTES = new Set(), DERNIER_FAIT = null;
 
 async function api(chemin, corps) {
   const r = await fetch(chemin, corps === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(corps)});
@@ -271,7 +296,10 @@ function hote(u) { return String(u || "").replace(/^https?:\/\//, ""); }
 
 async function rafraichirEtat() {
   let e;
-  try { e = await api("/api/etat"); } catch { $("#etat").innerHTML = '<span class="pastille p-ko">Scanner injoignable</span>'; return; }
+  try { e = await api("/api/etat"); } catch {
+    for (const z of ["#etat", "#bandeau"]) poser(z, '<span class="pastille p-ko">Scanner injoignable</span>');
+    return;
+  }
   const t = e.travail, tp = e.tuliprox, ai = e.analyse_interrompue;
   let statut;
   if (!tp.ok) statut = `<span class="pastille p-ko">Tuliprox : ${esc(tp.erreur || "injoignable")}</span>`;
@@ -289,10 +317,10 @@ async function rafraichirEtat() {
       <div class="barre"><div style="width:${p}%"></div></div>
       <div class="doux petit-texte">${cours ? "En test : " + cours : "&nbsp;"}</div>
       ${t.genre === "serveurs" ? direct(t.live) : ""}`;
-    if (DERNIER_FAIT !== null && t.fait !== DERNIER_FAIT) chargerChaines();
+    if (DERNIER_FAIT !== null && t.fait !== DERNIER_FAIT) actualiserChaines();
     DERNIER_FAIT = t.fait;
   } else {
-    if (DERNIER_FAIT !== null) { DERNIER_FAIT = null; chargerChaines(); }
+    if (DERNIER_FAIT !== null) { DERNIER_FAIT = null; actualiserChaines(); }
     travail = ai ? `<div style="margin-top:8px">Analyse complète ${ai.arretee ? "arrêtée" : "interrompue"} à <b>${ai.faits}/${ai.total}</b>
         <span class="doux">(commencée ${quand(ai.debut)})</span> : « Reprendre l'analyse » continue là où elle en était.</div>`
       : '<div class="doux" style="margin-top:8px">Aucune analyse en cours.</div>';
@@ -323,16 +351,18 @@ async function rafraichirEtat() {
   MASQUEES = new Set(e.masquage.chaines);
   if (CHAINES && [...MASQUEES].sort().join("|") !== masqueesAvant) afficherChaines();
   const masq = e.masquage;
-  $("#etat").innerHTML = `${statut}${pauses}${urg}${imm}${travail}${file}`;
+  poser("#etat", `${statut}${pauses}${urg}${imm}${travail}${file}`);
+  afficherNuit(e.resume_nuit);
   afficherBandeau(statut, t, e);
 
   const ec = e.echeances, app = e.derniere_application;
   const occupe = t && t.genre === "complet";
-  $("#carte-chaines").innerHTML = `<h3>Chaînes <span class="doux petit-texte" style="font-weight:normal">${e.nb_chaines} chaînes · ${e.nb_sources} sources</span></h3>
+  poser("#carte-chaines", `<h3>Chaînes <span class="doux petit-texte" style="font-weight:normal">${e.nb_chaines} chaînes · ${e.nb_sources} sources</span></h3>
     <div><span class="gros">${e.chaines_sures}/${e.nb_chaines}</span> <span class="doux">avec une 1re source fiable</span></div>
     <dl class="infos">
       <dt>Dernière analyse complète</dt><dd>${quand(e.dernier_complet)}</dd>
       <dt>Analyse de nuit</dt><dd>${ec.nuit_en_cours ? "en cours" : ec.nuit ? quand(ec.nuit) : "désactivée"}</dd>
+      <dt>Test du soir</dt><dd>${ec.soir_en_cours ? "ce soir, dès que la TV est libre" : ec.soir ? quand(ec.soir) : "désactivé"}</dd>
       <dt>Contrôle rapide</dt><dd>${ec.controle ? quand(ec.controle) : "désactivé"}</dd>
       <dt>Tests sur 24 h</dt><dd>${e.tests_24h.tests} (${e.tests_24h.parfaits} parfaits)</dd>
       <dt>Ordre dans Tuliprox</dt><dd>${app ? quand(app.ts) + ' <span class="doux">' + esc(app.message) + "</span>" : "jamais envoyé"}</dd>
@@ -343,7 +373,7 @@ async function rafraichirEtat() {
       ${occupe ? "" : ai ? `<button class="principal" onclick="window.action('complet')">Reprendre l'analyse (${ai.faits}/${ai.total})</button>`
         : `<button class="principal" onclick="window.action('complet')">Analyser toutes les chaînes</button>`}
       <button onclick="window.action('controle')" title="Vérifie seulement que la 1re source de chaque chaîne démarre">Contrôle rapide</button>
-    </div>`;
+    </div>`);
 
   const sv = e.serveurs;
   const comptes = e.comptes.map((c) => {
@@ -356,7 +386,7 @@ async function rafraichirEtat() {
     } else if (inf && !inf.ok) abo = `<span class="pastille p-ko">${esc(inf.erreur || "refusé")}</span>`;
     return `<dt>${esc(c.nom)}</dt><dd>${esc(hote(c.serveur))} ${abo}${r && r.decision ? '<div class="doux petit-texte">' + esc(r.decision) + "</div>" : ""}</dd>`;
   }).join("");
-  $("#carte-serveurs").innerHTML = `<h3>Serveurs <span class="doux petit-texte" style="font-weight:normal">${sv.nb_urls} URL à comparer</span></h3>
+  poser("#carte-serveurs", `<h3>Serveurs <span class="doux petit-texte" style="font-weight:normal">${sv.nb_urls} URL à comparer</span></h3>
     <div class="doux">${sv.derniere ? "Dernière comparaison " + quand(sv.derniere) : "Jamais comparés."}</div>
     ${sv.application ? `<div style="margin-top:6px"><span style="white-space:normal;border-radius:10px" class="pastille ${sv.application.ok ? "p-ok" : "p-moyen"}">${esc(sv.application.message)}</span></div>` : ""}
     <dl class="infos">${comptes || "<dt>aucun compte</dt><dd>vérifiez source.yml</dd>"}</dl>
@@ -364,21 +394,42 @@ async function rafraichirEtat() {
       ${sv.nb_urls ? `<button class="principal" onclick="window.action('serveurs')" ${t && t.genre === "serveurs" ? "disabled" : ""}>Comparer les serveurs</button>`
         : `<button onclick="ouvrirReglages('Serveurs')">Ajouter les URL du fournisseur</button>`}
       <button onclick="ouvrirOnglet('serveurs')">Détail</button>
-    </div>`;
+    </div>`);
 
   afficherVersion(e.version);
   $("#sous").textContent = `Cible ${tp.cible} · comptes : ${e.comptes.map((c) => c.nom).join(", ") || "aucun (source.yml ?)"}`;
-  $("#connexion").innerHTML = Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join("<br>");
+  poser("#connexion", Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join("<br>"));
 }
 
 // hors de l'accueil, l'état tient sur une ligne : le contenu de la page reste en haut de l'écran
 function afficherBandeau(statut, t, e) {
   const alertes = e.garde.pauses.length ? '<span class="pastille p-moyen">pause de sécurité</span>' : "";
   const p = t && t.total ? Math.round(100 * t.fait / t.total) : 0;
-  $("#bandeau").innerHTML = `${statut}${alertes}${t ? `<span><b>${esc(t.libelle)}</b> <span class="doux">${t.fait}/${t.total} · ${p} %${
+  poser("#bandeau", `${statut}${alertes}${t ? `<span><b>${esc(t.libelle)}</b> <span class="doux">${t.fait}/${t.total} · ${p} %${
     t.reste_s != null && !t.en_pause ? " · reste environ " + duree(t.reste_s) : ""}</span></span>
-    <button class="petit" onclick="window.action('stop')" style="margin-left:auto">Arrêter</button>` : ""}`;
+    <button class="petit" onclick="window.action('stop')" style="margin-left:auto">Arrêter</button>` : ""}`);
 }
+
+// ce que la dernière analyse de nuit a changé
+function afficherNuit(n) {
+  $("#carte-nuit").hidden = !n;
+  if (!n) return;
+  const h = (ts) => new Date(ts * 1000).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"});
+  const auj = new Date(n.fin * 1000).toDateString() === new Date().toDateString();
+  const liste = (titre, l, rendu) => l.length ? `<div><b>${titre}</b> <span class="doux">${l.length}</span><ul>${l.slice(0, 6).map(rendu).join("")}</ul>
+    ${l.length > 6 ? `<details class="petit-texte"${NUIT_OUVERTE.has(titre) ? " open" : ""} data-titre="${titre}"><summary>${l.length - 6} de plus</summary><ul>${l.slice(6).map(rendu).join("")}</ul></details>` : ""}</div>` : "";
+  const nom = (x) => `<li>${esc(x)}</li>`;
+  const listes = liste("En panne", n.pannes, nom) + liste("De retour", n.retours, nom) +
+    liste("1re source changée", n.changements, (c) => `<li>${esc(c.nom)}<div class="doux petit-texte">${esc(c.avant)} → ${esc(c.apres)}${
+      c.entree_avant !== c.entree_apres ? ` (${esc(c.entree_avant)} → ${esc(c.entree_apres)})` : ""}</div></li>`);
+  if (poser("#carte-nuit", `<h3>${auj ? "Cette nuit" : "Dernière analyse de nuit"} <span class="doux petit-texte" style="font-weight:normal">${
+      auj ? "" : quand(n.debut) + " · "}${h(n.debut)} à ${h(n.fin)}</span></h3>
+    <div>${n.sures}/${n.total} chaînes avec une 1re source fiable <span class="doux">· ${n.tests} tests, ${n.parfaits} parfaits</span>
+      ${n.termine ? "" : '<span class="pastille p-moyen">pas finie, la suite la nuit prochaine</span>'}</div>
+    ${listes ? `<div class="nuit">${listes}</div>` : '<div class="doux" style="margin-top:6px">Rien n\'a changé : mêmes 1res sources, aucune panne nouvelle.</div>'}`))
+    document.querySelectorAll("#carte-nuit details").forEach((d) => d.ontoggle = () => d.open ? NUIT_OUVERTE.add(d.dataset.titre) : NUIT_OUVERTE.delete(d.dataset.titre));
+}
+const NUIT_OUVERTE = new Set();
 
 function afficherVersion(v) {
   if (!v) return;
@@ -389,8 +440,8 @@ function afficherVersion(v) {
       title="${esc(v.derniere.message || "")}">mise à jour disponible (${esc(v.derniere.commit)})</a>`;
   else if (v.commit === "dev") etat = '<span class="pastille">version de développement</span>';
   else if (v.erreur) etat = `<span class="pastille" title="${esc(v.erreur)}">mise à jour : vérification impossible</span>`;
-  $("#version").innerHTML = `v${esc(v.version)} · ${esc(v.commit)} ${etat}
-    <a href="#" onclick="window.action('verifier_maj');return false" class="doux" title="Vérifier maintenant">↻</a>`;
+  poser("#version", `v${esc(v.version)} · ${esc(v.commit)} ${etat}
+    <a href="#" onclick="window.action('verifier_maj');return false" class="doux" title="Vérifier maintenant">↻</a>`);
 }
 
 async function reinitialiser() {
@@ -426,21 +477,36 @@ function annoncer(texte) {
 }
 
 async function chargerChaines() {
+  CHAINES_PERIMEES = false;
   CHAINES = await api("/api/chaines");
+  const themes = [...new Set(CHAINES.map((c) => c.theme).filter(Boolean))], choix = $("#theme").value;
+  if (poser("#theme", '<option value="">Tous les thèmes</option>' + themes.map((t) => `<option>${esc(t)}</option>`).join("")))
+    $("#theme").value = themes.includes(choix) ? choix : "";
   afficherChaines();
 }
+// la liste est lourde : elle n'est relue que si elle est à l'écran, sinon à l'ouverture de l'onglet
+function actualiserChaines() {
+  if ($("#onglet-chaines").hidden || document.hidden) CHAINES_PERIMEES = true; else chargerChaines();
+}
+const testDe = (c) => Math.max(0, ...c.sources.map((s) => s.dernier ? s.dernier.ts : 0));
+const TRIS = {surete: (a, b) => a.fiabilite - b.fiabilite, ancien: (a, b) => testDe(a) - testDe(b), recent: (a, b) => testDe(b) - testDe(a)};
+function logo(url) {
+  return /^https?:\/\//.test(url || "") ? `<img class="logo" src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+}
 function afficherChaines() {
-  const q = $("#recherche").value.toLowerCase().trim(), prob = $("#problemes").checked;
+  const q = $("#recherche").value.toLowerCase().trim(), prob = $("#problemes").checked, theme = $("#theme").value;
+  const tri = TRIS[$("#tri").value], chaines = tri ? [...CHAINES].sort(tri) : CHAINES;
   const lignes = [];
   let n = 0;
-  for (const c of CHAINES) {
+  for (const c of chaines) {
+    if (theme && c.theme !== theme) continue;
     if (q && !c.nom.toLowerCase().includes(q)) continue;
     const s1 = c.sources[0];
     if (prob && s1 && s1.fiable && c.fiabilite >= 0.95) continue;
     n++;
     const ouvert = OUVERTES.has(c.cle);
     lignes.push(`<tr class="chaine" data-cle="${esc(c.cle)}">
-      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} source(s)</span>
+      <td>${logo(c.logo)}<b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} source(s)</span>
         ${MASQUEES.has(c.nom) ? '<span class="pastille p-moyen" title="Retirée de la liste Tuliprox tant qu\'aucune source ne marche">masquée</span>' : ""}</td>
       <td class="cache-mobile doux">${esc(c.theme)}</td>
       <td>${pastilleFiab(c.fiabilite, c.sources.some((s) => s.teste))}</td>
@@ -449,8 +515,8 @@ function afficherChaines() {
       <td><button class="petit tester" data-cle="${esc(c.cle)}">Tester</button></td></tr>`);
     if (ouvert) lignes.push(`<tr class="detail"><td colspan="6">${detail(c)}</td></tr>`);
   }
-  $("#liste").innerHTML = lignes.join("") || '<tr><td colspan="6" class="doux">Aucune chaîne.</td></tr>';
   $("#compte-chaines").textContent = `${n} chaîne(s)`;
+  if (!poser("#liste", lignes.join("") || '<tr><td colspan="6" class="doux">Aucune chaîne.</td></tr>')) return;
   document.querySelectorAll("tr.chaine").forEach((tr) => tr.onclick = () => {
     const k = tr.dataset.cle; OUVERTES.has(k) ? OUVERTES.delete(k) : OUVERTES.add(k); afficherChaines();
   });
@@ -458,29 +524,35 @@ function afficherChaines() {
   document.querySelectorAll("a.hist").forEach((a) => a.onclick = (ev) => { ev.preventDefault(); historique(a.dataset.entree, a.dataset.id, a.dataset.titre); });
 }
 function detail(c) {
-  return `<table class="petit-texte"><thead><tr><th>#</th><th>Source</th><th>Fiabilité</th><th>Qualité</th><th>Image</th><th>Son</th><th>Dernier test</th><th>Pourquoi ici</th></tr></thead><tbody>
+  return `<div class="defile"><table class="petit-texte"><thead><tr><th>#</th><th>Source</th><th>Fiabilité</th><th>Qualité</th><th>Image</th><th>Son</th><th>Dernier test</th><th>Pourquoi ici</th></tr></thead><tbody>
     ${c.sources.map((s) => `<tr>
       <td class="n">${s.rang}</td>
       <td><a href="#" class="hist" data-entree="${esc(s.entree)}" data-id="${esc(s.stream_id)}" data-titre="${esc(s.titre)}">${esc(s.titre)}</a><div class="doux">${esc(s.entree)} · ${esc(s.stream_id)}</div></td>
-      <td class="n">${pastilleFiab(s.fiabilite, s.teste)}<div class="doux">${s.confiance.toFixed(1)} test(s) eff.${s.incidents ? " · " + s.incidents + " panne(s) réelle(s)" : ""}</div></td>
+      <td class="n">${pastilleFiab(s.fiabilite, s.teste)}<div class="doux">${s.confiance.toFixed(1)} test(s) eff.${s.incidents ? " · " + s.incidents + " panne(s) réelle(s)" : ""}</div>${s.soir ? `<div class="doux" title="Moyenne des tests du soir sur 14 jours">le soir : ${pct(s.soir[0])} (${s.soir[1]})</div>` : ""}</td>
       <td class="n">${s.qualite}</td>
       <td>${media(s.info)}</td>
       <td>${son(s.info)}</td>
       <td>${s.dernier ? quand(s.dernier.ts) + "<div class='doux'>" + esc(s.dernier.verdict) + "</div>" : '<span class="doux">—</span>'}</td>
       <td>${esc(s.raison)}</td></tr>`).join("")}
-    </tbody></table>`;
+    </tbody></table></div>`;
 }
 async function historique(entree, id, titre) {
   const h = await api(`/api/historique?entree=${encodeURIComponent(entree)}&id=${encodeURIComponent(id)}`);
-  const lignes = h.tests.map((t) => `<tr><td>${quand(t.ts)}</td><td>${t.genre === "controle" ? "contrôle" : "complet"}</td><td>${esc(t.compte)}</td>
+  const genres = {controle: "contrôle", soir: "soir"};
+  const barres = [...h.tests].reverse().map((t) => `<i class="${t.note >= 0.95 ? "" : t.note >= 0.5 ? "moyen" : "ko"}${t.genre === "soir" ? " soir" : ""}"
+    style="height:${Math.max(8, Math.round(t.note * 100))}%" title="${esc(quand(t.ts))} · ${esc(t.verdict)}"></i>`).join("");
+  const lignes = h.tests.map((t) => `<tr><td>${quand(t.ts)}</td><td>${genres[t.genre] || "complet"}</td><td>${esc(t.compte)}</td>
     <td>${pastilleFiab(t.note)}</td><td>${esc(t.verdict)}</td>
     <td class="n">${t.mesure.demarrage_s ?? "—"} s</td><td class="n">${t.mesure.vitesse_min ?? "—"}</td><td class="n">${t.mesure.gels ?? 0}</td></tr>`).join("");
   const inc = h.incidents.map((i) => `<li>${quand(i.ts)} — ${esc(i.detail)}</li>`).join("");
   $("#fenetre-contenu").innerHTML = `<h2>${esc(titre)}</h2>
-    <table class="petit-texte"><thead><tr><th>Quand</th><th>Type</th><th>Compte</th><th>Note</th><th>Verdict</th><th>1re image</th><th>Vitesse min</th><th>Gels</th></tr></thead>
-    <tbody>${lignes || '<tr><td colspan="8" class="doux">Pas encore testée.</td></tr>'}</tbody></table>
+    ${h.tests.length > 1 ? `<div class="barres" role="img" aria-label="Notes des ${h.tests.length} derniers tests">${barres}</div>
+      <div class="doux petit-texte">${h.tests.length} derniers tests, du plus ancien au plus récent${h.tests.some((t) => t.genre === "soir") ? " ; tests du soir soulignés" : ""}</div>` : ""}
+    <div class="defile"><table class="petit-texte"><thead><tr><th>Quand</th><th>Type</th><th>Compte</th><th>Note</th><th>Verdict</th><th>1re image</th><th>Vitesse min</th><th>Gels</th></tr></thead>
+    <tbody>${lignes || '<tr><td colspan="8" class="doux">Pas encore testée.</td></tr>'}</tbody></table></div>
     ${inc ? "<h2>Pannes pendant un vrai visionnage</h2><ul>" + inc + "</ul>" : ""}`;
   $("#fenetre").showModal();
+  $("#fenetre").scrollTop = 0;          // le focus va au bouton Fermer, tout en bas
 }
 
 let REGLAGES = null, SECTION = "Planning";
@@ -768,7 +840,7 @@ function afficherFlux() {
     if (!s1 && !q) continue;
     const ouvert = s1 && FLUX_OUVERTES.has(c.cle);
     lignes.push(`<tr class="flux" data-cle="${esc(c.cle)}" ${s1 ? 'style="cursor:pointer"' : ""}>
-      <td><b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} flux</span></td>
+      <td>${logo(c.logo)}<b>${esc(c.nom)}</b> <span class="doux petit-texte">${c.sources.length} flux</span></td>
       <td>${s1 ? pastilleFiab(c.fiabilite, c.sources.some((s) => s.teste)) : "—"}</td>
       <td>${s1 ? esc(s1.titre) + '<div class="doux petit-texte">' + media(s1.info) + "</div>" : "—"}</td>
       <td>${placeTuliprox(c)}</td>
@@ -915,6 +987,7 @@ function afficherOnglet() {
   $("#bandeau").hidden = nom === "accueil";
   const barre = lien.parentElement;
   barre.scrollLeft = lien.offsetLeft - (barre.clientWidth - lien.offsetWidth) / 2;     // sur téléphone, l'onglet reste visible
+  if (nom === "chaines" && CHAINES_PERIMEES) chargerChaines();
   if (nom === "reglages") REGLAGES ? afficherReglages() : chargerReglages();
   if (nom === "serveurs") chargerServeurs();
   if (nom === "comparer") chargerComparaison();
@@ -927,11 +1000,21 @@ $("#recherche").oninput = afficherChaines;
 $("#vers-reglages").onclick = (ev) => { ev.preventDefault(); ouvrirReglages("Serveurs"); };
 $("#recherche-reglages").oninput = afficherReglages;
 $("#problemes").onchange = afficherChaines;
+$("#theme").onchange = afficherChaines;
+try { $("#tri").value = localStorage.getItem("tri") || "liste"; } catch { /* stockage refusé */ }
+if (!$("#tri").value) $("#tri").value = "liste";
+$("#tri").onchange = () => { try { localStorage.setItem("tri", $("#tri").value); } catch { /* stockage refusé */ } afficherChaines(); };
 
 afficherOnglet(); rafraichirEtat(); chargerChaines();
-setInterval(rafraichirEtat, 3000);
-setInterval(() => { if (!$("#onglet-journal").hidden) chargerJournal(); }, 4000);
-setInterval(chargerChaines, 60000);
+// onglet du navigateur en arrière-plan : plus aucune requête, tout est relu au retour
+setInterval(() => { if (!document.hidden) rafraichirEtat(); }, 3000);
+setInterval(() => { if (!document.hidden && !$("#onglet-journal").hidden) chargerJournal(); }, 4000);
+setInterval(actualiserChaines, 60000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  rafraichirEtat();
+  if (CHAINES_PERIMEES && !$("#onglet-chaines").hidden) chargerChaines();
+});
 </script>
 </body>
 </html>

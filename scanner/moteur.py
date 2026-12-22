@@ -151,6 +151,7 @@ class Moteur:
         self._demarre = time.time()
         self.derniere_application = base.lire("derniere_application")
         self._cache_classement = None
+        self._generation = 0               # change à chaque nouveau résultat : un classement calculé entre-temps est jeté
         self.garde = Garde(reglages)
         self.notif = Notifications(reglages, base)
         self.garde.sur_pause = lambda cle, minutes, raison: self.notif.envoyer(
@@ -253,6 +254,7 @@ class Moteur:
         with self._verrou:
             self.groupes, self.groupes_ts, self.groupes_erreur = groupes, time.time(), None
             self._cache_classement = None
+            self._generation += 1
         log.info("%d chaînes, %d sources chargées depuis Tuliprox (cible %s)", len(groupes),
                  sum(len(g["membres"]) for g in groupes), self.cx.cible)
         return True
@@ -262,7 +264,7 @@ class Moteur:
         with self._verrou:
             if self._cache_classement is not None:
                 return self._cache_classement
-            groupes = list(self.groupes)
+            groupes, generation = list(self.groupes), self._generation
         obs = self.base.observations(avec_incidents=self.reglages.incidents_reels)
         infos, derniers = self.base.dernieres_infos()
         incidents = self.base.nb_incidents(time.time() - 7 * 86400)
@@ -270,7 +272,8 @@ class Moteur:
         for g in groupes:
             res[g["cle"]] = classement.classer_groupe(g["membres"], obs, infos, derniers, incidents, self.reglages)
         with self._verrou:
-            self._cache_classement = res
+            if generation == self._generation:
+                self._cache_classement = res
         return res
 
     def flux_fournisseur(self, entree):
@@ -306,6 +309,7 @@ class Moteur:
     def invalider(self):
         with self._verrou:
             self._cache_classement = None
+            self._generation += 1
             self._a_appliquer = True
 
     # == mesure d'une source =====================================================================================
@@ -467,7 +471,7 @@ class Moteur:
                 self.base.ecrire("analyse_en_cours", None)
             return None
         membres = testables
-        libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète",
+        libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète", "soir": "Test du soir",
                               "essais": "Comparaison des fournisseurs à l'essai",
                               "chaine": f"Analyse de {groupes[0]['nom']}" if groupes else "Analyse"}[genre_travail]
         total, deja = len(membres), 0
@@ -508,9 +512,10 @@ class Moteur:
             self.travail = travail
         log.info("%s : %d sources à tester", libelle, len(membres))
         verrou = threading.Lock()
+        genre_test = "soir" if genre_travail == "soir" else "complet"    # à part : la comparaison se fait la nuit
         un_a_la_fois = threading.Lock() if not self.reglages.comptes_en_parallele else None
 
-        preemptible = genre_travail in ("complet", "nuit", "essais")
+        preemptible = genre_travail in ("complet", "nuit", "essais", "soir")
         travail.preemptible = preemptible
 
         def ouvrier(compte):
@@ -528,9 +533,9 @@ class Moteur:
                 try:
                     if un_a_la_fois:
                         with un_a_la_fois:
-                            note = self._tester(travail, compte, mb, "complet")
+                            note = self._tester(travail, compte, mb, genre_test)
                     else:
-                        note = self._tester(travail, compte, mb, "complet")
+                        note = self._tester(travail, compte, mb, genre_test)
                 except Exception:          # une source ne doit pas arrêter l'analyse
                     log.exception("Erreur pendant le test de %s", mb["titre"])
                     note = 0
@@ -589,11 +594,13 @@ class Moteur:
         prio = self.reglages.chaines_prioritaires_liste()
         groupes = sorted(groupes, key=lambda g: (0 if any(p in g["nom"].lower() for p in prio) else 1, g["nom"]))
         travail = Travail("controle", "Contrôle rapide", len(groupes))
+        travail.preemptible = True
         with self._verrou:
             self.travail = travail
         log.info("Contrôle rapide : 1re source de %d chaînes", len(groupes))
         changements = 0
-        for g in groupes:
+        for i, g in enumerate(groupes):
+            note = 0
             deja = set()
             for _essai in range(3):
                 ordre = self.classement().get(g["cle"]) or []
@@ -605,7 +612,7 @@ class Moteur:
                     break
                 note = None
                 while note is None:
-                    if not self._attendre_libre(travail):
+                    if not self._attendre_libre(travail) or self._priorite_en_attente():
                         break
                     travail.en_cours[comptes[0].nom] = {"compte": comptes[0].nom, "source": premiere["titre"],
                                                          "depuis": time.time()}
@@ -617,7 +624,7 @@ class Moteur:
                     finally:
                         travail.en_cours.pop(comptes[0].nom, None)
                     time.sleep(PAUSE_ENTRE_TESTS_S)
-                if travail.stop.is_set():
+                if travail.stop.is_set() or note is None:
                     break
                 deja.add((premiere["entree"], premiere["stream_id"]))
                 if note and note >= 0.99:
@@ -626,6 +633,15 @@ class Moteur:
                 log.warning("%s : la 1re source ne démarre pas, essai de la suivante", g["nom"])
             if travail.stop.is_set():
                 break
+            if self._priorite_en_attente():
+                # réparation ou « Tester » : passe avant, puis le contrôle reprend (à cette chaîne si elle n'est pas faite)
+                reste = [x["cle"] for x in groupes[i + (note is not None):]]
+                if reste:
+                    self.demandes.appendleft(("controle", reste))
+                    with self._verrou:
+                        self.travail = None
+                    log.info("Contrôle rapide mis de côté, encore %d chaînes ; il reprendra ensuite", len(reste))
+                    return False
             travail.fait += 1
         termine = travail.fait >= travail.total
         with self._verrou:
@@ -1058,13 +1074,55 @@ class Moteur:
             log.warning("%s", message)
         self._masquage_erreur = message
 
-    def _bilan_analyse(self, libelle, travail_debut):
+    def _photo_chaines(self):
+        """{chaîne: [entrée, id, titre de la 1re source, déjà testée ?, marche ?]} pour comparer avant et après la nuit."""
+        cl, photo = self.classement(), {}
+        for g in list(self.groupes):
+            sources = cl.get(g["cle"]) or []
+            if sources:
+                p = sources[0]
+                photo[g["cle"]] = [p["entree"], str(p["stream_id"]), p.get("titre") or "",
+                                   any(x["teste"] for x in sources), classement.fiabilite_chaine(sources) >= 0.5]
+        return photo
+
+    def _resumer_nuit(self, id_nuit, termine):
+        """Ce que l'analyse de nuit a changé : 1res sources, chaînes tombées en panne, chaînes revenues."""
+        avant = self.base.lire("nuit_avant") or {}
+        if avant.get("id") != id_nuit:
+            return None
+        noms = {g["cle"]: g["nom"] for g in self.groupes}
+        res = {"id": id_nuit, "debut": avant["ts"], "fin": time.time(), "termine": bool(termine), "changements": [],
+               "pannes": [], "retours": [], "total": len(self.groupes),
+               "sures": sum(1 for x in self.classement().values() if x and x[0]["fiable"])}
+        res.update(self.base.resume(avant["ts"]))
+        for cle, (entree, sid, titre, teste, marche) in self._photo_chaines().items():
+            a = avant["chaines"].get(cle)
+            if not a or not a[3] or not teste:        # jamais testée avant cette nuit : rien à comparer
+                continue
+            if (a[0], a[1]) != (entree, sid):
+                res["changements"].append({"nom": noms.get(cle, cle), "avant": a[2], "entree_avant": a[0],
+                                           "apres": titre, "entree_apres": entree})
+            if a[4] and not marche:
+                res["pannes"].append(noms.get(cle, cle))
+            elif marche and not a[4]:
+                res["retours"].append(noms.get(cle, cle))
+        self.base.ecrire("resume_nuit", res)
+        log.info("Cette nuit : %d 1re(s) source(s) changée(s), %d chaîne(s) en panne, %d de retour",
+                 len(res["changements"]), len(res["pannes"]), len(res["retours"]))
+        return res
+
+    def _bilan_analyse(self, libelle, travail_debut, resume=None):
         cl = self.classement()
         sures = sum(1 for s in cl.values() if s and s[0]["fiable"])
         duree = time.time() - travail_debut
+        suite = ""
+        for titre, noms in ((("🔀 1re source changée", [x["nom"] for x in resume["changements"]]),
+                             ("❌ En panne", resume["pannes"]), ("✅ De retour", resume["retours"])) if resume else ()):
+            if noms:
+                suite += f"\n{titre} ({len(noms)}) : {esc(', '.join(noms[:15]))}" + (" …" if len(noms) > 15 else "")
         self.notif.envoyer("analyse", f"📊 <b>{esc(libelle)} terminée</b> en {int(duree // 3600)} h "
                                       f"{int(duree % 3600 // 60):02d}\n{sures}/{len(self.groupes)} chaînes avec une 1re "
-                                      f"source fiable.")
+                                      f"source fiable.{suite}")
         self.maj_masquage(apres_analyse_complete=True)
         masquees = set(self.base.lire("masquees", []) or [])
         hs = [g for g in self._chaines_hs() if g["cle"] not in masquees]     # les masquées ont leur propre message
@@ -1078,6 +1136,7 @@ class Moteur:
     # == veille : Tuliprox, expiration des comptes, mises à jour ==================================================
     def veiller(self):
         prochaine_lecture_comptes = time.time() + 120
+        prochaine_purge = time.time() + 86400
         while True:
             try:
                 self._veiller_tuliprox()
@@ -1088,6 +1147,9 @@ class Moteur:
                                                   f"({esc(v['derniere'].get('commit'))})\n"
                                                   f"{esc(v['derniere'].get('message') or '')}",
                                            cle=f"maj:{v['derniere'].get('commit')}")
+                if time.time() >= prochaine_purge:
+                    self.base.purger()
+                    prochaine_purge = time.time() + 86400
                 if time.time() >= prochaine_lecture_comptes:
                     self.lire_infos_comptes()
                     prochaine_lecture_comptes = time.time() + INFOS_COMPTES_S
@@ -1403,7 +1465,18 @@ class Moteur:
                 res.append({"cle": g["cle"], "nom": g["nom"], "membres": membres})
         return res
 
-    def _comparer_essais(self, automatique=False, echeance=None, suite=None):
+    def _essais_en_suite(self):
+        return any(g == "essais" and isinstance(c, dict) for g, c in list(self.demandes))
+
+    def _comparer_essais_de_nuit(self, id_nuit, echeance=None, suite=None):
+        """La nuit n'est marquée faite qu'à la fin : après un redémarrage du conteneur, la comparaison reprend."""
+        try:
+            self._comparer_essais(automatique=True, echeance=echeance, suite=suite, id_nuit=id_nuit)
+        finally:
+            if not self._essais_en_suite():
+                self.base.ecrire("essais_faits", id_nuit)
+
+    def _comparer_essais(self, automatique=False, echeance=None, suite=None, id_nuit=None):
         """Prépare chaque essai (serveur, catalogue), teste ses flux, puis fait le bilan. `suite` : comparaison mise de
         côté pour une réparation ou un test demandé ; elle garde son heure limite et ne refait pas ce qui est fait."""
         if not self.essais():
@@ -1411,7 +1484,7 @@ class Moteur:
         if suite:
             automatique, echeance = suite["automatique"], suite["echeance"]
         else:
-            suite = {"automatique": automatique, "echeance": echeance, "debut": time.time()}
+            suite = {"automatique": automatique, "echeance": echeance, "debut": time.time(), "id_nuit": id_nuit}
             for id_ in self.essais():
                 self.preparer_essai(id_)
         groupes = self._groupes_essais()
@@ -1419,7 +1492,7 @@ class Moteur:
             log.warning("Comparaison des fournisseurs à l'essai : aucune chaîne retrouvée chez eux")
             return None
         termine = self._analyse_complete("essais", groupes, nuit=automatique, echeance=echeance, suite=suite)
-        if termine is False and any(g == "essais" and isinstance(c, dict) for g, c in list(self.demandes)):
+        if termine is False and self._essais_en_suite():
             return None                                   # mise de côté pour une réparation : bilan plus tard
         return self.faire_topo(automatique, suite["debut"], bool(termine))
 
@@ -1708,9 +1781,15 @@ class Moteur:
     # == planning ================================================================================================
     def _nuit(self, maintenant=None):
         """(dans la plage de nuit ?, identifiant de la nuit, échéance en timestamp)."""
+        dedans, debut, fin = self._plage(self.reglages.nuit_debut, self.reglages.nuit_fin, maintenant)
+        return dedans, debut.date().isoformat(), fin.timestamp()
+
+    @staticmethod
+    def _plage(de, a, maintenant=None):
+        """(dans la plage ?, début, fin) d'une plage horaire quotidienne, qui peut passer minuit."""
         maintenant = maintenant or dt.datetime.now()
-        h1, m1 = map(int, self.reglages.nuit_debut.split(":"))
-        h2, m2 = map(int, self.reglages.nuit_fin.split(":"))
+        h1, m1 = map(int, de.split(":"))
+        h2, m2 = map(int, a.split(":"))
         debut = maintenant.replace(hour=h1, minute=m1, second=0, microsecond=0)
         fin = maintenant.replace(hour=h2, minute=m2, second=0, microsecond=0)
         if fin <= debut:                         # la plage passe minuit
@@ -1718,8 +1797,30 @@ class Moteur:
                 debut -= dt.timedelta(days=1)
             else:
                 fin += dt.timedelta(days=1)
-        dedans = debut <= maintenant < fin
-        return dedans, debut.date().isoformat(), fin.timestamp()
+        return debut <= maintenant < fin, debut, fin
+
+    def _soir(self, maintenant=None):
+        """(dans la plage du soir ?, identifiant de la soirée, début, fin en timestamps)."""
+        dedans, debut, fin = self._plage(self.reglages.soir_debut, self.reglages.soir_fin, maintenant)
+        return dedans, debut.date().isoformat(), debut.timestamp(), fin.timestamp()
+
+    def _groupes_soir(self, depuis):
+        """Les meilleures sources des chaînes prioritaires, pas encore testées ce soir. Toutes les 1res d'abord : si
+        quelqu'un allume la TV, l'essentiel est déjà fait."""
+        prio = self.reglages.chaines_prioritaires_liste()
+        groupes = list(self.groupes)
+        choisis = ([g for g in groupes if any(p in g["nom"].lower() for p in prio)] or groupes)[:self.reglages.soir_chaines]
+        faits, cl = self.base.notes_soir(depuis), self.classement()
+        lignes = []
+        for g in choisis:
+            sources = cl.get(g["cle"]) or []
+            reste = self.reglages.soir_sources - sum(1 for x in sources if (x["entree"], str(x["stream_id"])) in faits)
+            # une source déjà en panne la nuit n'apprend rien de plus le soir
+            a_tester = [x for x in sources if (x["entree"], str(x["stream_id"])) not in faits
+                        and (x["fiabilite"] >= 0.5 or not x["teste"])]
+            lignes.append((g, a_tester[:max(0, reste)]))
+        return [{"cle": g["cle"], "nom": g["nom"], "membres": [sources[k]]}
+                for k in range(self.reglages.soir_sources) for g, sources in lignes if k < len(sources)]
 
     def _fin_essais(self, fin_nuit):
         """Heure limite de la comparaison des essais (réglage), jamais avant la fin de la nuit."""
@@ -1736,7 +1837,12 @@ class Moteur:
             prochaine_nuit += dt.timedelta(days=1)
         dernier = max(self.base.lire("dernier_controle", 0) or 0, self.base.lire("dernier_complet", 0) or 0)
         controle = dernier + self.reglages.controle_intervalle_h * 3600
-        return {"nuit": prochaine_nuit.timestamp() if self.reglages.analyse_nuit else None,
+        dedans_soir, id_soir, debut_soir, _fin = self._soir(maintenant)
+        soir_fini = maintenant.timestamp() >= _fin or (dedans_soir and self.base.lire("soir_fait") == id_soir)
+        soir = debut_soir + 86400 if soir_fini else debut_soir
+        return {"soir": soir if self.reglages.test_soir else None,
+                "soir_en_cours": dedans_soir and not soir_fini,
+                "nuit": prochaine_nuit.timestamp() if self.reglages.analyse_nuit else None,
                 "nuit_en_cours": dedans and self.base.lire("nuit_faite") != id_nuit,
                 "controle": max(controle, time.time()) if self.reglages.controle_jour else None}
 
@@ -1751,6 +1857,8 @@ class Moteur:
                     self.base.ecrire("nuit_faite", id_nuit)
                     self.base.ecrire("essais_faits", id_nuit)
                     self._demarrage_fait = True
+                if t.genre == "soir":
+                    self.base.ecrire("soir_fait", self._soir()[1])
                 t.stop.set()
                 log.info("Arrêt demandé")
             return "arrêt demandé" if t else "rien en cours"
@@ -1838,7 +1946,7 @@ class Moteur:
                     self.base.ecrire("dernier_complet", time.time())
                     self._bilan_analyse("Analyse complète", debut)
             elif genre == "controle":
-                self._controle_rapide(self.groupes)
+                self._controle_rapide([g for g in self.groupes if g["cle"] in cle] if cle else self.groupes)
             elif genre == "serveurs":
                 bilan = self._comparer_serveurs()
                 # 1re URL changée (après redémarrage de Tuliprox) : analyse complète neuve ;
@@ -1850,13 +1958,18 @@ class Moteur:
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
             elif genre == "essais":
-                self._comparer_essais(suite=cle)
+                if cle and cle.get("id_nuit"):
+                    self._comparer_essais_de_nuit(cle["id_nuit"], suite=cle)
+                else:
+                    self._comparer_essais(suite=cle)
             self.appliquer_si_besoin()
             return
 
         r = self.reglages
         dedans, id_nuit, fin_nuit = self._nuit()
         if r.analyse_nuit and dedans and self.base.lire("nuit_faite") != id_nuit:
+            if (self.base.lire("nuit_avant") or {}).get("id") != id_nuit:
+                self.base.ecrire("nuit_avant", {"id": id_nuit, "ts": time.time(), "chaines": self._photo_chaines()})
             if r.serveurs_auto_jours and serveurs.lire_urls(r.serveurs) and \
                     time.time() - (self.base.lire("derniere_comparaison", 0) or 0) > r.serveurs_auto_jours * 86400:
                 self._comparer_serveurs(automatique=True)
@@ -1867,18 +1980,27 @@ class Moteur:
             if termine:
                 self.base.ecrire("dernier_complet", time.time())
                 self.base.ecrire("nuit_faite", id_nuit)
-                self._bilan_analyse("Analyse de nuit", debut)
+                self._bilan_analyse("Analyse de nuit", debut, self._resumer_nuit(id_nuit, True))
             elif termine is None or time.time() >= fin_nuit:
                 self.base.ecrire("nuit_faite", id_nuit)
+            if termine is False and self.base.lire("nuit_faite") == id_nuit:       # heure limite ou « Arrêter »
+                self._resumer_nuit(id_nuit, False)
             self.appliquer_si_besoin()
             return
         nuit_finie = self.base.lire("nuit_faite") == id_nuit or (not r.analyse_nuit and dedans)
         if r.essais_nuit and self.essais() and nuit_finie and self.base.lire("essais_faits") != id_nuit:
             fin_essais = self._fin_essais(fin_nuit)
             if time.time() < fin_essais:
-                self.base.ecrire("essais_faits", id_nuit)
-                self._comparer_essais(automatique=True, echeance=fin_essais)
+                self._comparer_essais_de_nuit(id_nuit, echeance=fin_essais)
                 return
+        dedans_soir, id_soir, debut_soir, fin_soir = self._soir()
+        if r.test_soir and dedans_soir and not dedans and not self.occupe and self.base.lire("soir_fait") != id_soir:
+            groupes = self._groupes_soir(debut_soir)
+            # False : quelqu'un d'autre passe avant (réparation, « Tester ») ou l'heure est passée
+            if not groupes or self._analyse_complete("soir", groupes, echeance=fin_soir) is not False:
+                self.base.ecrire("soir_fait", id_soir)
+            self.appliquer_si_besoin()
+            return
         if not getattr(self, "_demarrage_fait", False):
             self._demarrage_fait = True
             interrompue = self.analyse_interrompue()

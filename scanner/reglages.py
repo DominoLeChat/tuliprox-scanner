@@ -27,6 +27,16 @@ DEFINITIONS = [
     ("analyse_nuit", True, None, None, "Analyse complète chaque nuit", "Teste toutes les sources pendant la plage de nuit."),
     ("nuit_debut", "01:00", None, None, "Début de la nuit", "Heure de début de l'analyse complète."),
     ("nuit_fin", "06:30", None, None, "Fin de la nuit", "Ce qui n'est pas fini reprend la nuit suivante."),
+    ("test_soir", True, None, None, "Test du soir",
+     "Reteste les meilleures sources des chaînes prioritaires à l'heure où les fournisseurs sont le plus chargés, si "
+     "personne ne regarde : une source parfaite la nuit mais saturée le soir perd sa 1re place."),
+    ("soir_debut", "19:00", None, None, "Début du test du soir", None),
+    ("soir_fin", "22:30", None, None, "Fin du test du soir",
+     "Si la TV est regardée toute la soirée, le test attend le lendemain."),
+    ("soir_chaines", 15, 1, 200, "Chaînes testées le soir",
+     "Les chaînes prioritaires (Réglages › Classement) ; sans chaîne prioritaire, les premières de la liste."),
+    ("soir_sources", 3, 1, 10, "Sources testées par chaîne le soir",
+     "Les mieux classées. Compter environ 50 s par source, divisées par le nombre de comptes."),
     ("controle_jour", True, None, None, "Contrôle rapide en journée",
      "Vérifie que la 1re source de chaque chaîne démarre, sur le compte de secours seulement."),
     ("controle_intervalle_h", 3, 1, 24, "Intervalle du contrôle rapide (h)", None),
@@ -121,7 +131,7 @@ DEFINITIONS = [
     ("notif_tuliprox", True, None, None, "Tuliprox injoignable", "Après 5 min sans réponse, puis à son retour."),
     ("notif_expiration", True, None, None, "Abonnement qui expire",
      "Moins de 24 h avant la date de fin donnée par le fournisseur, ou si le compte est refusé."),
-    ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée."),
+    ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée, et pour l'analyse de nuit ce qui a changé."),
     ("notif_comparaison", True, None, None, "Bilan de la comparaison des fournisseurs",
      "À la fin de chaque comparaison des fournisseurs à l'essai (à la main ou de nuit) : classement et écarts."),
     ("notif_maj", False, None, None, "Mise à jour du scanner disponible", None),
@@ -136,6 +146,7 @@ DEFINITIONS = [
      "Doublée à chaque récidive (jusqu'à 4 h), remise à zéro dès que le fournisseur répond normalement."),
 ]
 
+HEURES = ("nuit_debut", "nuit_fin", "essais_fin", "soir_debut", "soir_fin")
 DEFAUTS = {nom: defaut for nom, defaut, *_ in DEFINITIONS if defaut is not None}
 
 
@@ -177,7 +188,7 @@ class Reglages:
                     valeur = float(valeur)
                 else:
                     valeur = str(valeur).strip()
-                    if nom in ("nuit_debut", "nuit_fin", "essais_fin"):
+                    if nom in HEURES:
                         h, m = valeur.split(":")
                         if not (0 <= int(h) < 24 and 0 <= int(m) < 60):
                             raise ValueError
@@ -211,7 +222,7 @@ def definitions_pour_ui():
             section = nom
             continue
         type_ = "bool" if isinstance(defaut, bool) else "int" if isinstance(defaut, int) else \
-            "float" if isinstance(defaut, float) else "heure" if nom in ("nuit_debut", "nuit_fin", "essais_fin") else \
+            "float" if isinstance(defaut, float) else "heure" if nom in HEURES else \
             "lignes" if nom == "serveurs" else "secret" if nom == "telegram_token" else "texte"
         sortie.append({"nom": nom, "section": section, "type": type_, "defaut": defaut, "min": mini, "max": maxi,
                        "libelle": libelle, "aide": aide})
