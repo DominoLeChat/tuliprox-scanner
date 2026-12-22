@@ -40,8 +40,9 @@
   .boutons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .barre { height: 6px; background: var(--ligne); border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
   .barre > div { height: 100%; background: var(--accent); transition: width .4s; }
-  nav { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--ligne); margin-bottom: 14px; }
+  nav { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--ligne); margin-bottom: 14px; position: sticky; top: 0; z-index: 5; background: var(--fond); }
   nav a { padding: 8px 14px; color: var(--doux); text-decoration: none; border-bottom: 2px solid transparent; cursor: pointer; }
+  nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   nav a.actif { color: var(--texte); border-bottom-color: var(--accent); }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--ligne); vertical-align: top; }
@@ -61,6 +62,12 @@
   h2 { font-size: 15px; margin: 16px 0 6px; }
   .journal { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; max-height: 70vh; overflow: auto; }
   .journal .WARNING { color: var(--moyen); } .journal .ERROR { color: var(--ko); }
+  #serveurs-prerequis .pastille { white-space: normal; border-radius: 10px; }
+  #bandeau { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+  #annonce { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 20; width: max-content; max-width: calc(100vw - 32px);
+    padding: 10px 16px; border-radius: 10px; background: var(--texte); color: var(--fond); box-shadow: 0 4px 16px rgba(0,0,0,.25);
+    opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; pointer-events: none; }
+  #annonce.visible { opacity: 1; visibility: visible; }
   dialog { border: 1px solid var(--ligne); border-radius: 10px; background: var(--carte); color: var(--texte); max-width: 900px; width: 95vw; }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   .message { margin-top: 8px; min-height: 1.2em; }
@@ -91,6 +98,7 @@
   svg.jours line { stroke: var(--ligne); }
   svg.jours text { fill: var(--doux); font-size: 10px; }
   .section-titre { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-top: 10px; }
+  @media (max-width: 700px) { header { padding: 12px 12px 0; } main { padding: 0 12px 40px; } nav { gap: 0; } nav a { padding: 10px 9px; } }
   @media (max-width: 700px) { .action-av { grid-template-columns: 1fr; } }
   @media (max-width: 700px) { .reglage { grid-template-columns: 1fr; } .reglage .aide { grid-column: 1; } .cache-mobile { display: none; } }
 </style>
@@ -101,20 +109,25 @@
   <p class="sous" id="sous">Classe les sources de chaque chaîne pour que la TV démarre du premier coup.</p>
 </header>
 <main>
-  <section class="carte" id="etat">Chargement…</section>
-  <div class="deux" style="margin-bottom:14px">
-    <section class="carte" id="carte-chaines"></section>
-    <section class="carte" id="carte-serveurs"></section>
-  </div>
-  <nav>
-    <a data-onglet="chaines" class="actif">Chaînes</a>
-    <a data-onglet="comparer">Fournisseurs</a>
-    <a data-onglet="serveurs">Serveurs</a>
-    <a data-onglet="reglages">Réglages</a>
-    <a data-onglet="journal">Journal</a>
+  <nav aria-label="Pages">
+    <a href="#accueil" data-onglet="accueil" class="actif" aria-current="page">Accueil</a>
+    <a href="#chaines" data-onglet="chaines">Chaînes</a>
+    <a href="#fournisseurs" data-onglet="comparer">Fournisseurs</a>
+    <a href="#serveurs" data-onglet="serveurs">Serveurs</a>
+    <a href="#reglages" data-onglet="reglages">Réglages</a>
+    <a href="#journal" data-onglet="journal">Journal</a>
   </nav>
+  <div id="bandeau" class="carte" hidden></div>
 
-  <section id="onglet-chaines">
+  <section id="onglet-accueil">
+    <section class="carte" id="etat">Chargement…</section>
+    <div class="deux" style="margin-bottom:14px">
+      <section class="carte" id="carte-chaines"></section>
+      <section class="carte" id="carte-serveurs"></section>
+    </div>
+  </section>
+
+  <section id="onglet-chaines" hidden>
     <div class="outils">
       <input type="search" id="recherche" placeholder="Rechercher une chaîne…">
       <label><input type="checkbox" id="problemes"> Seulement les chaînes à surveiller</label>
@@ -144,7 +157,6 @@
         <div class="action-av"><div><b>Connexion</b><div class="doux petit-texte">Variables d'environnement du conteneur.</div></div><div class="doux petit-texte" id="connexion"></div></div>
       </div>
       <div class="barre-enreg" id="barre-enreg"><button class="principal" id="enregistrer">Enregistrer</button><span class="message" id="msg-reglages" style="margin:0"></span></div>
-      <div class="message doux" id="msg-avance"></div>
     </div>
   </section>
 
@@ -157,7 +169,6 @@
       de Tuliprox.</p>
       <div id="serveurs-prerequis" class="petit-texte"></div>
       <div class="boutons"><button class="principal" onclick="window.action('serveurs')">Comparer les serveurs maintenant</button></div>
-      <div class="message doux" id="msg-serveurs"></div>
     </div>
     <div id="serveurs-bilan"></div>
   </section>
@@ -183,6 +194,8 @@
     <div class="carte journal" id="journal"></div>
   </section>
 </main>
+
+<div id="annonce" role="status" aria-live="polite"></div>
 
 <dialog id="fenetre">
   <div id="fenetre-contenu"></div>
@@ -310,7 +323,8 @@ async function rafraichirEtat() {
   MASQUEES = new Set(e.masquage.chaines);
   if (CHAINES && [...MASQUEES].sort().join("|") !== masqueesAvant) afficherChaines();
   const masq = e.masquage;
-  $("#etat").innerHTML = `${statut}${pauses}${urg}${imm}${travail}${file}<div class="message doux" id="msg-action"></div>`;
+  $("#etat").innerHTML = `${statut}${pauses}${urg}${imm}${travail}${file}`;
+  afficherBandeau(statut, t, e);
 
   const ec = e.echeances, app = e.derniere_application;
   const occupe = t && t.genre === "complet";
@@ -357,6 +371,15 @@ async function rafraichirEtat() {
   $("#connexion").innerHTML = Object.entries(e.connexion).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join("<br>");
 }
 
+// hors de l'accueil, l'état tient sur une ligne : le contenu de la page reste en haut de l'écran
+function afficherBandeau(statut, t, e) {
+  const alertes = e.garde.pauses.length ? '<span class="pastille p-moyen">pause de sécurité</span>' : "";
+  const p = t && t.total ? Math.round(100 * t.fait / t.total) : 0;
+  $("#bandeau").innerHTML = `${statut}${alertes}${t ? `<span><b>${esc(t.libelle)}</b> <span class="doux">${t.fait}/${t.total} · ${p} %${
+    t.reste_s != null && !t.en_pause ? " · reste environ " + duree(t.reste_s) : ""}</span></span>
+    <button class="petit" onclick="window.action('stop')" style="margin-left:auto">Arrêter</button>` : ""}`;
+}
+
 function afficherVersion(v) {
   if (!v) return;
   const lien = `https://github.com/${v.depot}/commits/main`;
@@ -387,10 +410,19 @@ async function testerChaine(cle, force) {
   await action("chaine", cle, !!force);
 }
 async function action(nom, cle, force) {
-  const r = await api("/api/action", {action: nom, cle, force: !!force});
-  const texte = r.message || r.erreur || "";
-  for (const id of ["#msg-action", "#msg-avance", "#msg-serveurs", "#msg-notif"]) { const m = $(id); if (m) m.textContent = texte; }
+  let r;
+  try { r = await api("/api/action", {action: nom, cle, force: !!force}); } catch { return annoncer("Scanner injoignable, rien n'a été lancé"); }
+  annoncer(r.message || r.erreur || "");
   setTimeout(rafraichirEtat, 500);
+}
+let ANNONCE_FIN = null;
+function annoncer(texte) {
+  if (!texte) return;
+  const a = $("#annonce");
+  a.textContent = texte.charAt(0).toUpperCase() + texte.slice(1);
+  a.classList.add("visible");
+  clearTimeout(ANNONCE_FIN);
+  ANNONCE_FIN = setTimeout(() => a.classList.remove("visible"), Math.max(6000, texte.length * 70));   // le temps de lire
 }
 
 async function chargerChaines() {
@@ -490,7 +522,7 @@ function afficherReglages() {
   }
   if (q && !vus) html += '<div class="doux">Aucun réglage ne correspond.</div>';
   if (!q && SECTION === "Notifications") html += `<div class="boutons"><button type="button" onclick="window.action('tester_notif')">Envoyer un message de test</button>
-    <span class="doux petit-texte">Enregistrez d'abord.</span></div><div class="message doux" id="msg-notif"></div>`;
+    <span class="doux petit-texte">Enregistrez d'abord.</span></div>`;
   $("#form-reglages").innerHTML = html;
   $("#barre-enreg").hidden = avance;
 }
@@ -871,20 +903,32 @@ async function chargerJournal() {
   if (enBas) el.scrollTop = el.scrollHeight;
 }
 
-document.querySelectorAll("nav a").forEach((a) => a.onclick = () => {
-  document.querySelectorAll("nav a").forEach((x) => x.classList.toggle("actif", x === a));
-  for (const o of ["chaines", "comparer", "serveurs", "reglages", "journal"]) $("#onglet-" + o).hidden = o !== a.dataset.onglet;
-  if (a.dataset.onglet === "reglages") REGLAGES ? afficherReglages() : chargerReglages();
-  if (a.dataset.onglet === "serveurs") chargerServeurs();
-  if (a.dataset.onglet === "comparer") chargerComparaison();
-  if (a.dataset.onglet === "journal") chargerJournal();
-});
+// l'onglet est dans l'adresse (#reglages) : il survit à un rechargement et le bouton retour fonctionne
+const ONGLETS = [...document.querySelectorAll("nav a")];
+function afficherOnglet() {
+  const lien = ONGLETS.find((a) => a.hash === location.hash) || ONGLETS[0], nom = lien.dataset.onglet;
+  for (const a of ONGLETS) {
+    a.classList.toggle("actif", a === lien);
+    if (a === lien) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    $("#onglet-" + a.dataset.onglet).hidden = a !== lien;
+  }
+  $("#bandeau").hidden = nom === "accueil";
+  const barre = lien.parentElement;
+  barre.scrollLeft = lien.offsetLeft - (barre.clientWidth - lien.offsetWidth) / 2;     // sur téléphone, l'onglet reste visible
+  if (nom === "reglages") REGLAGES ? afficherReglages() : chargerReglages();
+  if (nom === "serveurs") chargerServeurs();
+  if (nom === "comparer") chargerComparaison();
+  if (nom === "journal") chargerJournal();
+}
+window.addEventListener("hashchange", () => { window.scrollTo(0, 0); afficherOnglet(); });
+// recliquer sur l'onglet ouvert le recharge, comme avant
+ONGLETS.forEach((a) => a.addEventListener("click", () => { if (a.hash === location.hash) afficherOnglet(); }));
 $("#recherche").oninput = afficherChaines;
 $("#vers-reglages").onclick = (ev) => { ev.preventDefault(); ouvrirReglages("Serveurs"); };
 $("#recherche-reglages").oninput = afficherReglages;
 $("#problemes").onchange = afficherChaines;
 
-rafraichirEtat(); chargerChaines();
+afficherOnglet(); rafraichirEtat(); chargerChaines();
 setInterval(rafraichirEtat, 3000);
 setInterval(() => { if (!$("#onglet-journal").hidden) chargerJournal(); }, 4000);
 setInterval(chargerChaines, 60000);

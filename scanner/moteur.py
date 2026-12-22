@@ -434,28 +434,50 @@ class Moteur:
         comptes += sorted((l.entree, "m3u", l.url) for l in self.listes.values())
         return hashlib.sha1(json.dumps([METHODE, self.cx.cible, comptes]).encode()).hexdigest()[:12]
 
+    def _entrees_sans_compte(self, groupes):
+        """Entrées dont aucune source ne peut être testée : ni compte fournisseur, ni liste M3U."""
+        return {e for e in {mb["entree"] for g in groupes for mb in g["membres"]} if not self._comptes_pour(e, "complet")}
+
     def analyse_interrompue(self):
         """L'analyse complète laissée en plan (redémarrage, arrêt…) si elle peut reprendre, sinon None."""
         en_cours = self.base.lire("analyse_en_cours")
         if not en_cours or en_cours.get("empreinte") != self.empreinte() or \
                 time.time() - en_cours.get("debut", 0) > REPRISE_MAX_J * 86400:
             return None
-        membres = self._membres_ordonnes(self.groupes, False)
+        sans_compte = self._entrees_sans_compte(self.groupes)
+        membres = [mb for mb in self._membres_ordonnes(self.groupes, False) if mb["entree"] not in sans_compte]
         faits = sum(1 for mb in membres if (self._dernier_test_complet((mb["entree"], mb["stream_id"])) or 0)
                     >= en_cours["debut"])
         return dict(en_cours, faits=faits, total=len(membres))
 
     def _analyse_complete(self, genre_travail, groupes, nuit=False, echeance=None, reprendre=False, libelle=None,
-                          reprise_min=None, force=False):
+                          reprise_min=None, force=False, suite=None):
+        """Teste toutes les sources des groupes. True si tout est fait, False si l'analyse s'est arrêtée avant la fin,
+        None si aucune source n'a de compte. `suite` : comparaison des essais à reprendre (voir _comparer_essais)."""
+        self._derniers_complets = (0, {})          # ce qui vient d'être testé ne doit pas l'être deux fois
         membres = self._membres_ordonnes(groupes, nuit, plus_anciens_d_abord=genre_travail == "essais")
+        sans_compte = self._entrees_sans_compte(groupes)
+        for e in sorted(sans_compte):
+            log.warning("Aucun compte fournisseur ni liste M3U pour l'entrée %s (source.yml) : %d sources ignorées", e,
+                        sum(1 for mb in membres if mb["entree"] == e))
+        testables = [mb for mb in membres if mb["entree"] not in sans_compte]
+        if sans_compte and not testables and len(sans_compte) == len({mb["entree"] for g in groupes for mb in g["membres"]}):
+            log.warning("Aucune source ne peut être testée : vérifiez les comptes dans source.yml")
+            if genre_travail == "complet":
+                self.base.ecrire("analyse_en_cours", None)
+            return None
+        membres = testables
         libelle = libelle or {"nuit": "Analyse de nuit", "complet": "Analyse complète",
                               "essais": "Comparaison des fournisseurs à l'essai",
                               "chaine": f"Analyse de {groupes[0]['nom']}" if groupes else "Analyse"}[genre_travail]
         total, deja = len(membres), 0
+        if suite and suite.get("reprise"):
+            membres = [mb for mb in membres
+                       if (self._dernier_test_complet((mb["entree"], mb["stream_id"])) or 0) < suite["debut"]]
+            deja = total - len(membres)
         if genre_travail == "complet":
             en_cours, precedente = self.analyse_interrompue() if reprendre else None, self.base.lire("analyse_en_cours")
             if en_cours:
-                self._derniers_complets = (0, {})
                 membres = [mb for mb in membres if (self._dernier_test_complet((mb["entree"], mb["stream_id"])) or 0)
                            < en_cours["debut"]]
                 deja = total - len(membres)
@@ -482,10 +504,6 @@ class Moteur:
         par_entree = collections.defaultdict(collections.deque)
         for mb in membres:
             par_entree[mb["entree"]].append(mb)
-        sans_compte = [e for e in par_entree if not self._comptes_pour(e, genre_travail)]
-        for e in sans_compte:
-            log.warning("Aucun compte fournisseur ni liste M3U pour l'entrée %s (source.yml) : %d sources ignorées", e,
-                        len(par_entree.pop(e)))
         with self._verrou:
             self.travail = travail
         log.info("%s : %d sources à tester", libelle, len(membres))
@@ -552,8 +570,10 @@ class Moteur:
         if not termine and preemptible and self._priorite_en_attente() and not travail.stop.is_set():
             noms = [u["nom"] for u in self.urgences.values()] + [self._nom(c) for c in self.tests_immediats]
             log.info("%s mise de côté pour %s ; elle reprendra ensuite", libelle, ", ".join(noms))
-            if genre_travail in ("complet", "essais"):
-                self.demandes.appendleft((genre_travail, None))
+            if genre_travail == "complet":
+                self.demandes.appendleft(("complet", None))
+            elif genre_travail == "essais":
+                self.demandes.appendleft(("essais", dict(suite or {}, reprise=True)))
             return False
         if genre_travail == "complet":
             en_cours = self.base.lire("analyse_en_cours")
@@ -833,8 +853,10 @@ class Moteur:
         with self._verrou:
             self.travail = travail
         try:
-            self._attendre_libre(travail)          # jamais pendant un visionnage
-            ok, msg = serveurs.redemarrer_tuliprox()
+            if self._attendre_libre(travail):      # jamais pendant un visionnage
+                ok, msg = serveurs.redemarrer_tuliprox()
+            else:
+                ok, msg = False, "redémarrage annulé (bouton Arrêter)"
         finally:
             with self._verrou:
                 self.travail = None
@@ -1381,22 +1403,25 @@ class Moteur:
                 res.append({"cle": g["cle"], "nom": g["nom"], "membres": membres})
         return res
 
-    def _comparer_essais(self, automatique=False, echeance=None):
-        """Prépare chaque essai (serveur, catalogue), teste ses flux, puis fait le bilan."""
+    def _comparer_essais(self, automatique=False, echeance=None, suite=None):
+        """Prépare chaque essai (serveur, catalogue), teste ses flux, puis fait le bilan. `suite` : comparaison mise de
+        côté pour une réparation ou un test demandé ; elle garde son heure limite et ne refait pas ce qui est fait."""
         if not self.essais():
             return None
-        for id_ in self.essais():
-            self.preparer_essai(id_)
+        if suite:
+            automatique, echeance = suite["automatique"], suite["echeance"]
+        else:
+            suite = {"automatique": automatique, "echeance": echeance, "debut": time.time()}
+            for id_ in self.essais():
+                self.preparer_essai(id_)
         groupes = self._groupes_essais()
         if not groupes:
             log.warning("Comparaison des fournisseurs à l'essai : aucune chaîne retrouvée chez eux")
             return None
-        debut = time.time()
-        termine = self._analyse_complete("essais", groupes, nuit=automatique, echeance=echeance)
-        if not termine and not automatique and self.travail is None and self.demandes and \
-                self.demandes[0][0] == "essais":
+        termine = self._analyse_complete("essais", groupes, nuit=automatique, echeance=echeance, suite=suite)
+        if termine is False and any(g == "essais" and isinstance(c, dict) for g, c in list(self.demandes)):
             return None                                   # mise de côté pour une réparation : bilan plus tard
-        return self.faire_topo(automatique, debut, termine)
+        return self.faire_topo(automatique, suite["debut"], bool(termine))
 
     def faire_topo(self, automatique=False, debut=None, termine=True):
         res = self.comparaison("essai")
@@ -1514,8 +1539,10 @@ class Moteur:
         with self._verrou:
             self.travail = travail
         try:
-            self._attendre_libre(travail)          # jamais pendant un visionnage
-            ok, msg = serveurs.redemarrer_tuliprox()
+            if self._attendre_libre(travail):      # jamais pendant un visionnage
+                ok, msg = serveurs.redemarrer_tuliprox()
+            else:
+                ok, msg = False, "redémarrage annulé (bouton Arrêter)"
         finally:
             with self._verrou:
                 self.travail = None
@@ -1540,8 +1567,10 @@ class Moteur:
         with self._verrou:
             self.travail = travail
         try:
-            self._attendre_libre(travail)          # jamais pendant un visionnage
-            ok, msg = serveurs.redemarrer_tuliprox()
+            if self._attendre_libre(travail):      # jamais pendant un visionnage
+                ok, msg = serveurs.redemarrer_tuliprox()
+            else:
+                ok, msg = False, "redémarrage annulé (bouton Arrêter)"
         finally:
             with self._verrou:
                 self.travail = None
@@ -1700,7 +1729,7 @@ class Moteur:
 
     def prochaines_echeances(self):
         maintenant = dt.datetime.now()
-        dedans, _id, _fin = self._nuit(maintenant)
+        dedans, id_nuit, _fin = self._nuit(maintenant)
         h1, m1 = map(int, self.reglages.nuit_debut.split(":"))
         prochaine_nuit = maintenant.replace(hour=h1, minute=m1, second=0, microsecond=0)
         if prochaine_nuit <= maintenant:
@@ -1708,7 +1737,7 @@ class Moteur:
         dernier = max(self.base.lire("dernier_controle", 0) or 0, self.base.lire("dernier_complet", 0) or 0)
         controle = dernier + self.reglages.controle_intervalle_h * 3600
         return {"nuit": prochaine_nuit.timestamp() if self.reglages.analyse_nuit else None,
-                "nuit_en_cours": dedans,
+                "nuit_en_cours": dedans and self.base.lire("nuit_faite") != id_nuit,
                 "controle": max(controle, time.time()) if self.reglages.controle_jour else None}
 
     def demander(self, genre, cle=None, force=False):
@@ -1716,6 +1745,12 @@ class Moteur:
             self.demandes.clear()
             t = self.travail
             if t:
+                dedans, id_nuit, _fin = self._nuit()
+                if dedans and t.genre in ("nuit", "complet", "serveurs", "essais"):
+                    # sans ça, le planificateur relancerait l'analyse quelques secondes plus tard
+                    self.base.ecrire("nuit_faite", id_nuit)
+                    self.base.ecrire("essais_faits", id_nuit)
+                    self._demarrage_fait = True
                 t.stop.set()
                 log.info("Arrêt demandé")
             return "arrêt demandé" if t else "rien en cours"
@@ -1815,7 +1850,7 @@ class Moteur:
             elif genre == "chaine":
                 self._analyse_complete("chaine", [g for g in self.groupes if g["cle"] == cle])
             elif genre == "essais":
-                self._comparer_essais()
+                self._comparer_essais(suite=cle)
             self.appliquer_si_besoin()
             return
 
@@ -1825,12 +1860,15 @@ class Moteur:
             if r.serveurs_auto_jours and serveurs.lire_urls(r.serveurs) and \
                     time.time() - (self.base.lire("derniere_comparaison", 0) or 0) > r.serveurs_auto_jours * 86400:
                 self._comparer_serveurs(automatique=True)
+                if self.base.lire("nuit_faite") == id_nuit:
+                    return                       # arrêtée à la main : pas d'analyse avant la nuit prochaine
             debut = time.time()
-            if self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit):
+            termine = self._analyse_complete("nuit", self.groupes, nuit=True, echeance=fin_nuit)
+            if termine:
                 self.base.ecrire("dernier_complet", time.time())
                 self.base.ecrire("nuit_faite", id_nuit)
                 self._bilan_analyse("Analyse de nuit", debut)
-            elif time.time() >= fin_nuit:
+            elif termine is None or time.time() >= fin_nuit:
                 self.base.ecrire("nuit_faite", id_nuit)
             self.appliquer_si_besoin()
             return

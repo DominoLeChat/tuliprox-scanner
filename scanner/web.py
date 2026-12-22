@@ -111,6 +111,11 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
             if not self._autorise():
                 return
             longueur = int(self.headers.get("Content-Length") or 0)
+            # Une page d'un autre site ne peut envoyer du JSON qu'après un accord que ce serveur ne donne jamais
+            # (requête OPTIONS) : exiger ce type bloque les commandes envoyées à l'insu de l'utilisateur.
+            if self.headers.get_content_type() != "application/json":
+                self.close_connection = True
+                return self._json({"erreur": "Content-Type: application/json obligatoire"}, 415)
             try:
                 corps = json.loads(self.rfile.read(longueur) or b"{}") if longueur else {}
             except ValueError:

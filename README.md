@@ -148,7 +148,8 @@ son entrée (et seulement les entrées marquées). Rien n'est écrit si les comp
 **Comparaison** : « Comparer maintenant », ou d'elle-même chaque nuit juste après l'analyse de nuit, jusqu'à 09:00
 (Réglages › Essais). Les flux des essais sont lus comme ceux de Tuliprox (même durée, même notation), chaque fournisseur
 avec sa propre limite de connexions ; personne ne regarde pendant les tests (sinon ils attendent). Ce qui n'est pas fini
-reprend la nuit suivante par les flux testés il y a le plus longtemps. À la fin, un **bilan** : classement par score,
+reprend la nuit suivante par les flux testés il y a le plus longtemps. Interrompue par une réparation ou un « Tester »,
+elle reprend ensuite là où elle en était, avec la même heure limite. À la fin, un **bilan** : classement par score,
 chaînes en panne par nuit, qualité, et l'écart de chaque essai avec le meilleur fournisseur actuel. Il s'affiche en haut
 de l'onglet et part sur Telegram (notification « Bilan de la comparaison des fournisseurs »).
 
@@ -195,6 +196,7 @@ ou connexion impossible ; une chaîne absente, HTTP 404, ne compte pas), ce comp
 Une analyse complète interrompue (redémarrage du conteneur, mise à jour, bouton Arrêter) reprend là où elle en était,
 tant que la façon de mesurer, la cible, les comptes et leurs serveurs n'ont pas changé, et pendant 3 jours. Après un
 redémarrage, elle reprend d'elle-même ; après « Arrêter », le bouton « Reprendre l'analyse » la relance.
+La nuit, « Arrêter » vaut jusqu'au lendemain : ni l'analyse de nuit ni la comparaison des essais ne repartent.
 « Recommencer l'analyse depuis le début » (Réglages › Avancé) repart de zéro en gardant l'historique.
 
 ### Chaînes masquées
@@ -227,6 +229,9 @@ test.
 
 `http://<serveur>:8097`
 
+Les onglets sont en haut de page et l'onglet ouvert reste le même après un rechargement (`#chaines`, `#reglages`…).
+Hors de l'accueil, l'état de Tuliprox et l'opération en cours tiennent dans un bandeau.
+
 - **Accueil** : l'état de Tuliprox, l'opération en cours avec le temps restant estimé et l'heure de fin (avec
   Arrêter ; pendant une comparaison des serveurs, le détail URL par URL en direct), puis deux cartes : **Chaînes** (chaînes
   fiables, prochaines analyses, boutons « Analyser toutes les chaînes » ou « Reprendre l'analyse » et « Contrôle
@@ -258,6 +263,9 @@ test.
 | `TULIPROX_CONTENEUR` | `tuliprox` | Nom du conteneur à redémarrer |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Socket Docker |
 | `PORT` | `8080` | Port de l'interface dans le conteneur |
+
+Les commandes de l'API (`POST /api/…`) exigent `Content-Type: application/json` : une page d'un autre site ne peut pas
+en envoyer au scanner à votre insu.
 
 ## Développement
 
