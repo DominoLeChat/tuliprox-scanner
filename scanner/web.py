@@ -101,6 +101,8 @@ def creer_serveur(moteur, connexion, reglages, journal, version):
                 self._json(res)
             elif url.path == "/api/fournisseur/flux":
                 self._json(moteur.flux_fournisseur(parse_qs(url.query).get("entree", [""])[0]))
+            elif url.path == "/api/visionnage":
+                self._json(moteur.visionnage.public())
             elif url.path == "/api/journal":
                 self._json(list(journal.lignes))
             elif url.path == "/api/historique":

@@ -131,6 +131,7 @@
 
   <section id="onglet-accueil">
     <section class="carte" id="etat">Chargement…</section>
+    <section class="carte" id="carte-visionnage" hidden></section>
     <section class="carte" id="carte-nuit" hidden></section>
     <div class="deux" style="margin-bottom:14px">
       <section class="carte" id="carte-chaines"></section>
@@ -353,6 +354,7 @@ async function rafraichirEtat() {
   const masq = e.masquage;
   poser("#etat", `${statut}${pauses}${urg}${imm}${travail}${file}`);
   afficherNuit(e.resume_nuit);
+  chargerVisionnage(tp);
   afficherBandeau(statut, t, e);
 
   const ec = e.echeances, app = e.derniere_application;
@@ -408,6 +410,32 @@ function afficherBandeau(statut, t, e) {
   poser("#bandeau", `${statut}${alertes}${t ? `<span><b>${esc(t.libelle)}</b> <span class="doux">${t.fait}/${t.total} · ${p} %${
     t.reste_s != null && !t.en_pause ? " · reste environ " + duree(t.reste_s) : ""}</span></span>
     <button class="petit" onclick="window.action('stop')" style="margin-left:auto">Arrêter</button>` : ""}`);
+}
+
+// combien de personnes en même temps, et les passages au-dessus de la limite
+let VISIONNAGE_TS = 0, VISIONNAGE_AVANT = "";
+async function chargerVisionnage(tp) {
+  const cle = `${tp.spectateurs}/${tp.connexions}`;
+  if (cle === VISIONNAGE_AVANT && Date.now() - VISIONNAGE_TS < 30000) return;
+  VISIONNAGE_AVANT = cle; VISIONNAGE_TS = Date.now();
+  let v;
+  try { v = await api("/api/visionnage"); } catch { return; }
+  const n = v.nb_depassements;
+  const jourCourt = (j) => new Date(j + "T12:00").toLocaleDateString("fr-FR", {weekday: "short", day: "numeric"});
+  const longs = v.depassements.filter((d) => d.duree >= 15).slice(0, 5);
+  $("#carte-visionnage").hidden = false;
+  poser("#carte-visionnage", `<h3>Visionnage <span class="doux petit-texte" style="font-weight:normal">${v.jours} derniers jours${
+      v.depuis > Date.now() / 1000 - v.jours * 86400 ? ", relevé depuis " + quand(v.depuis) : ""}</span></h3>
+    <div><span class="gros">${v.max_spectateurs}</span> <span class="doux">utilisateur(s) en même temps au maximum, pour une limite de ${v.limite}</span>
+      <span class="pastille ${n ? "p-ko" : "p-ok"}">${n ? `limite dépassée ${n} fois` : "limite respectée"}</span></div>
+    <dl class="infos">
+      <dt>Connexions fournisseur</dt><dd>${v.max_connexions} au maximum</dd>
+      <dt>Temps regardé</dt><dd>${v.temps_visionnage_s ? duree(v.temps_visionnage_s) : "aucun"}</dd>
+      <dt>Pannes de source</dt><dd>${v.pannes} <span class="doux petit-texte">signalées par Tuliprox pendant un visionnage</span></dd>
+      ${v.nb_brefs ? `<dt>Passages brefs</dt><dd>${v.nb_brefs} <span class="doux petit-texte">de moins de 15 s au-dessus de la limite, souvent un zapping</span></dd>` : ""}
+      ${longs.length ? `<dt>Dépassements</dt><dd>${longs.map((d) => `${quand(d.debut)} : ${d.spectateurs} utilisateur(s), ${d.connexions} connexion(s), ${duree(d.duree)}`).join("<br>")}</dd>` : ""}
+      ${v.par_jour.length ? `<dt>Maximum par jour</dt><dd>${v.par_jour.map((j) => `${jourCourt(j.jour)} : ${j.spectateurs}`).join(" · ")}</dd>` : ""}
+    </dl>`);
 }
 
 // ce que la dernière analyse de nuit a changé

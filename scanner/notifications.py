@@ -23,6 +23,7 @@ EVENEMENTS = {
     "analyse": "notif_analyse",
     "maj": "notif_maj",
     "comparaison": "notif_comparaison",
+    "visionnage": "notif_visionnage",
 }
 
 

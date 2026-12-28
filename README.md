@@ -227,12 +227,20 @@ Quand une source lâche pendant qu'on regarde (Tuliprox le signale dans son éta
 reprend là où elle en était. Le nouvel ordre est envoyé à Tuliprox aussitôt. Une même chaîne n'est pas réparée plus
 d'une fois toutes les 30 min.
 
+### Suivi des visionnages
+
+Le scanner note le nombre d'utilisateurs et de connexions fournisseur ouvertes par Tuliprox (relevé toutes les 2 à
+10 s, gardé 60 jours). La carte **Visionnage** de l'accueil donne, sur 7 jours, le maximum atteint, les passages au-dessus de la
+limite (**Réglages › Visionnage**, 2 par défaut) et les pannes de source que Tuliprox a vues. Au-delà de 15 s, un
+dépassement part sur Telegram. Le scanner observe seulement : il ne coupe personne, et ne voit pas les saccades propres
+au lecteur ou au réseau du spectateur.
+
 ### Notifications Telegram
 
 Dans **Réglages › Notifications**, collez le jeton du bot et l'identifiant du chat (ceux de Tuliprox conviennent :
 `config.yml › messaging › telegram`), puis cochez ce qui vous intéresse : chaîne réparée, chaînes sans source qui
 marche, pause de sécurité, changement de serveur, Tuliprox injoignable (après 5 min), abonnement qui expire (moins de
-24 h avant la date donnée par le fournisseur), fin d'analyse, mise à jour du scanner. Un bouton envoie un message de
+24 h avant la date donnée par le fournisseur), trop d'utilisateurs en même temps, fin d'analyse, mise à jour du scanner. Un bouton envoie un message de
 test.
 
 ## Interface
@@ -256,7 +264,7 @@ Hors de l'accueil, l'état de Tuliprox et l'opération en cours tiennent dans un
 - **Fournisseurs** : bilan des essais et « Comparer maintenant », comparatif côte à côte (score, chaînes en panne,
   qualité…), une page par fournisseur, et « + Ajouter un fournisseur » pour un essai.
 - **Serveurs** : résultat de la dernière comparaison des URL, compte par compte.
-- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Notifications, Sécurité). L'onglet **Avancé** regroupe
+- **Réglages** : une recherche et des onglets (Planning, Mesure, Classement, Serveurs, Visionnage, Notifications, Sécurité…). L'onglet **Avancé** regroupe
   les actions rares : lever une pause de sécurité, appliquer l'ordre, recharger la liste des chaînes, recommencer l'analyse depuis le début, tout
   réinitialiser (avec confirmation).
 - **Journal** : les derniers évènements.

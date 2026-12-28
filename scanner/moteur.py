@@ -20,6 +20,7 @@ from .fournisseur import Compte, lire_comptes, lire_listes
 from .mesure import METHODE, Mesure, mesurer, note_lente, noter
 from .reglages import DONNEES
 from .tuliprox import ErreurTuliprox
+from .visionnage import Visionnage
 
 log = logging.getLogger("moteur")
 
@@ -154,6 +155,7 @@ class Moteur:
         self._generation = 0               # change à chaque nouveau résultat : un classement calculé entre-temps est jeté
         self.garde = Garde(reglages)
         self.notif = Notifications(reglages, base)
+        self.visionnage = Visionnage(reglages, base, self.notif)
         self.garde.sur_pause = lambda cle, minutes, raison: self.notif.envoyer(
             "pause", f"⏸️ <b>Pause de sécurité</b> pour {esc(cle)} : {minutes} min\n{esc(raison)}")
         self.urgences = collections.OrderedDict()     # chaînes à réparer : clé -> {ts, detail, titre}
@@ -218,6 +220,11 @@ class Moteur:
                     log.warning("%s", e)
                 self.tuliprox_erreur = str(e)
                 occupe = True
+            else:
+                try:
+                    self.visionnage.relever(spect, conn)
+                except Exception:           # l'historique ne doit jamais arrêter la surveillance
+                    log.exception("Historique des visionnages")
             if occupe:
                 self.derniere_activite = time.time()
                 self._activite_depuis_sync = True
