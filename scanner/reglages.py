@@ -115,6 +115,10 @@ DEFINITIONS = [
     ("essais_sources_par_chaine", 2, 1, 5, "Flux testés par chaîne chez un fournisseur à l'essai",
      "Les meilleurs annoncés (catégorie française, 4K/FHD/HD). Plus = comparaison plus juste mais plus longue : "
      "environ 50 s par flux."),
+    ("Visionnage", None, None, None, None, None),
+    ("visionnage_max", 2, 1, 50, "Utilisateurs en même temps, au maximum",
+     "Au-delà (utilisateurs ou connexions ouvertes chez le fournisseur), la carte Visionnage de l'accueil le signale. Le "
+     "scanner observe seulement : il ne coupe personne."),
     ("Notifications", None, None, None, None, None),
     ("telegram_token", "", None, None, "Jeton du bot Telegram",
      "Celui de Tuliprox convient (config.yml › messaging › telegram › bot_token)."),
@@ -134,6 +138,8 @@ DEFINITIONS = [
     ("notif_analyse", False, None, None, "Fin d'une analyse complète", "Résumé : chaînes fiables, durée, et pour l'analyse de nuit ce qui a changé."),
     ("notif_comparaison", True, None, None, "Bilan de la comparaison des fournisseurs",
      "À la fin de chaque comparaison des fournisseurs à l'essai (à la main ou de nuit) : classement et écarts."),
+    ("notif_visionnage", True, None, None, "Trop d'utilisateurs en même temps",
+     "La limite de Réglages › Visionnage est dépassée depuis plus de 15 s (un simple zapping ne compte pas)."),
     ("notif_maj", False, None, None, "Mise à jour du scanner disponible", None),
     ("Sécurité", None, None, None, None, None),
     ("garde_par_minute", 10, 2, 60, "Connexions max par minute vers chaque fournisseur",

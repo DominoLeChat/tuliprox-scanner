@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS incidents (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS incidents_source ON incidents (entree, stream_id, ts);
+CREATE TABLE IF NOT EXISTS visionnages (  -- une ligne par période où ces nombres n'ont pas changé
+    id INTEGER PRIMARY KEY,
+    debut REAL NOT NULL,
+    fin REAL NOT NULL,
+    spectateurs INTEGER NOT NULL,
+    connexions INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS visionnages_fin ON visionnages (fin);
 CREATE TABLE IF NOT EXISTS etat (cle TEXT PRIMARY KEY, valeur TEXT);
 """
 
@@ -56,6 +64,7 @@ class Base:
         with self._memoire_verrou:
             self._ex("DELETE FROM tests WHERE ts < ?", (limite,))
             self._ex("DELETE FROM incidents WHERE ts < ?", (limite,))
+            self._ex("DELETE FROM visionnages WHERE fin < ?", (limite,))
             self._memoire = None
 
     def vider(self):
@@ -159,6 +168,18 @@ class Base:
 
     def incidents_depuis(self, depuis):
         return self._ex("SELECT ts, entree, stream_id FROM incidents WHERE ts >= ?", (depuis,))
+
+    def ajouter_visionnage(self, ts, spectateurs, connexions):
+        return self._ex("INSERT INTO visionnages (debut, fin, spectateurs, connexions) VALUES (?,?,?,?) RETURNING id",
+                        (ts, ts, spectateurs, connexions))[0][0]
+
+    def fin_visionnage(self, id_, ts):
+        self._ex("UPDATE visionnages SET fin=? WHERE id=?", (ts, id_))
+
+    def visionnages(self, depuis):
+        """[(id, début, fin, spectateurs, connexions)] encore en cours après `depuis`, du plus ancien au plus récent."""
+        return self._ex("SELECT id, debut, fin, spectateurs, connexions FROM visionnages WHERE fin >= ? ORDER BY debut, id",
+                        (depuis,))
 
     def premier_test(self):
         r = self._ex("SELECT MIN(ts) FROM tests")
